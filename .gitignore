@@ -1,0 +1,11 @@
+*.zip
+bin/
+obj/
+__pycache__/
+local/
+*.user
+.superpowers/
+.vs/
+dist/
+*.dll
+*.pdb

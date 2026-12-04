@@ -1,0 +1,322 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using FusionMP.Core.Logging;
+using HarmonyLib;
+
+namespace FusionMP.Mirror
+{
+    /// <summary>
+    /// Plan 3a Task 7: on a friend's game, nothing on the lawn runs its own logic; it only changes by the host's messages
+    /// (design 6.3, research m3-mirror.md section 3). Patched when a friend joins a session and removed when they leave,
+    /// so the host's game (and solo play) never carries hundreds of extra per-frame calls. The prefix lets everything run
+    /// until <see cref="Blocking"/> is set, which the friend's mirror driver does only inside a started level.
+    /// </summary>
+    public static class LogicBlocks
+    {
+        /// <summary>True only on a friend inside a started level (set by the mirror driver).</summary>
+        public static volatile bool Blocking;
+
+        static readonly string[] PerFrame = { "Update", "FixedUpdate", "LateUpdate", "OnAnimatorMove",
+            "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D", "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D" };
+
+        // Animation events and timer starters named in the research (section 3): they act even with Update blocked.
+        static readonly string[] Events = { "AnimShoot", "AnimSuperShoot", "AttributeEvent", "UpgradeEvent", "DieEvent", "LoseHeadEvent",
+            "FirstArmorFall", "ProduceSun", "Produce", "ExtraBullet", "DelayDie", "DieAndExplode", "RecoverGarliced",
+            // Invoke targets that make lawn objects (review 3a); the full starter list comes from the Task 1 probe.
+            "CreateFly", "CreateMine", "Scream", "Action", "AnimRiseOver",
+            // The Sunflower's produce animation calls this one (first visuals run: the mirrored trigger played it and
+            // five suns appeared on the friend by themselves).
+            "ProduceSunWithNoSound",
+            // The other shoot events of Shooter (AnimShoot2 is the second shot, OnShoot the shoot hook).
+            "AnimShoot2", "OnShoot",
+            // Leigon's end clip calls Plant.Die from this event (review).
+            "AnimDie" };
+
+        /// <summary>A real scan finds hundreds of methods; far fewer means the scan is broken, and a friend must not play with a live lawn.</summary>
+        public const int MinTargets = 200;
+
+        /// <summary>Set when the session ends while a friend's level board still exists; the friend driver removes the blocks once it is gone.</summary>
+        static bool _removeDeferred;
+
+        static readonly Type[] Bases = { typeof(Il2Cpp.Plant), typeof(Il2Cpp.Zombie), typeof(Il2Cpp.Bullet), typeof(Il2Cpp.Mower),
+            typeof(Il2Cpp.CoinSun), typeof(Il2Cpp.CoinMoney), typeof(Il2Cpp.GridItem) };
+
+        static readonly List<(MethodBase Method, MethodInfo Prefix)> _patched = new List<(MethodBase, MethodInfo)>();
+        static HarmonyMethod? _prefix, _sharedPrefix, _noCreate, _noDie;
+
+        public static bool Applied => _complete;
+        static bool _complete;
+        public static List<string> Failed { get; } = new List<string>();
+
+        static bool Block() => !Blocking || Allow;
+
+        /// <summary>Set by the friend mirror around a game call it makes on purpose (armor and body damage visuals), so the
+        /// blocked methods that call reaches (FirstArmorFall, LoseHeadEvent ...) run. Main thread only.</summary>
+        [ThreadStatic] public static bool Allow;
+
+        /// <summary>Creates skipped inside such a call (an override that would spawn, e.g. a Gargantuar's imp).</summary>
+        public static int CreatesSkipped { get; private set; }
+
+        /// <summary>Set by the friend mirror while it makes something itself (a host spawn, a host particle or number).</summary>
+        [ThreadStatic] public static bool MirrorCall;
+
+        /// <summary>On the create functions, particles and damage numbers: while a friend's lawn is blocked, only the mirror
+        /// makes them; the host's messages are the only source (first visuals run: an animation event the blocks missed
+        /// made suns). Anything else is refused and logged, so a missed path shows instead of acting.</summary>
+        static bool NoCreate(MethodBase __originalMethod)
+        {
+            if (!Blocking || MirrorCall) return true;
+            if (CreatesSkipped++ < 20) MpLog.I.Warn(LogCat.SPAWN, "friend: the game tried to run " + __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name + " by itself" + (Allow ? " (inside a damage visual)" : "") + "; skipped");
+            return false;
+        }
+
+        /// <summary>A zombie's own Die: on a blocked friend only the mirror's own calls (the level-end teardown) run it.
+        /// Animation events the blocks miss, and Jackbox-style overrides inside damage visuals, call it.</summary>
+        static bool NoDie(MethodBase __originalMethod)
+        {
+            if (!Blocking || MirrorCall) return true;
+            if (CreatesSkipped++ < 20) MpLog.I.Warn(LogCat.SPAWN, "friend: the game tried to run " + __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name + " by itself" + (Allow ? " (inside a damage visual)" : "") + "; skipped");
+            return false;
+        }
+
+        static readonly (Type, string)[] CreateFns = {
+            (typeof(Il2Cpp.CreatePlant), "SetPlant"), (typeof(Il2Cpp.CreateZombie), "SetZombie"), (typeof(Il2Cpp.CreateZombie), "SetZombieWithMindControl"),
+            (typeof(Il2Cpp.CreateBullet), "SetBullet"), (typeof(Il2Cpp.CreateItem), "SetCoin"), (typeof(Il2Cpp.CreateMower), "SetMower"),
+            (typeof(Il2Cpp.GridItem), "SetGridItem"), (typeof(Il2Cpp.Lawnf), "SetAward"),
+            // The host sends its particles and damage numbers (HostVisuals): a damage visual here must not add its own.
+            (typeof(Il2Cpp.ParticleManager), "SetParticle"), (typeof(Il2Cpp.NumberPopManager), "SetPopUp") };
+        // Damage and death are the host's: every Die and TakeDamage of the zombie and plant classes is guarded too (Apply).
+
+        // Native class pointer -> is it a lawn class (Bases, GameLose, BoardVictory or a subclass). Main thread only.
+        static readonly Dictionary<IntPtr, bool> _lawnClass = new Dictionary<IntPtr, bool>();
+        static IntPtr[]? _lawnRoots;
+
+        /// <summary>For a body that non-lawn classes share (see NativeCode): skip only on lawn objects.</summary>
+        static bool BlockShared(Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase __instance)
+        {
+            if (!Blocking || Allow) return true;
+            try
+            {
+                IntPtr obj = __instance == null ? IntPtr.Zero : __instance.Pointer;
+                if (obj == IntPtr.Zero) return true;
+                IntPtr cls = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(obj);
+                if (!_lawnClass.TryGetValue(cls, out bool lawn))
+                {
+                    _lawnRoots ??= Bases.Concat(new[] { typeof(Il2Cpp.GameLose), typeof(Il2CppGameLevel.BoardVictory), typeof(Il2Cpp.PrizeMgr), typeof(Il2Cpp.Board) })
+                        .Select(t => Il2CppInterop.Runtime.Il2CppClassPointerStore.GetNativeClassPointer(t)).Where(p => p != IntPtr.Zero).ToArray();
+                    lawn = _lawnRoots.Any(r => Il2CppInterop.Runtime.IL2CPP.il2cpp_class_is_assignable_from(r, cls));
+                    _lawnClass[cls] = lawn;
+                }
+                return !lawn;
+            }
+            catch (Exception ex)
+            {
+                if (_sharedErrors++ < 5) MpLog.I.Error(LogCat.PATCH, "friend logic block type check failed (the method runs): " + ex.Message);
+                return true;
+            }
+        }
+        static int _sharedErrors;
+
+        /// <summary>Native code address -> non-lawn methods with that body (only addresses some target has).</summary>
+        static Dictionary<IntPtr, List<string>> ForeignSharers(List<MethodBase> targets)
+        {
+            var want = new HashSet<IntPtr>(targets.Select(NativeCode.Address).Where(a => a != IntPtr.Zero));
+            // A target is never its own sharer (review: Board.NewZombieUpdate matched itself, got the class-checking
+            // prefix, and ran on friends because a Board is not a lawn class).
+            var self = new HashSet<MethodBase>(targets);
+            var r = new Dictionary<IntPtr, List<string>>();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Type[] types;
+            try { types = typeof(Il2Cpp.Plant).Assembly.GetTypes(); } catch (ReflectionTypeLoadException ex) { types = ex.Types.Where(t => t != null).ToArray()!; }
+            int scanned = 0;
+            foreach (var t in types)
+            {
+                if (t == null || Bases.Any(b => b.IsAssignableFrom(t)) || t == typeof(Il2Cpp.GameLose) || t == typeof(Il2CppGameLevel.BoardVictory) || t == typeof(Il2Cpp.PrizeMgr)) continue;
+                foreach (var m in t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (m.IsAbstract || m.ContainsGenericParameters || self.Contains(m)) continue;
+                    scanned++;
+                    IntPtr a = NativeCode.Address(m);
+                    if (a == IntPtr.Zero || !want.Contains(a)) continue;
+                    if (!r.TryGetValue(a, out var l)) r[a] = l = new List<string>();
+                    l.Add(t.Name + "." + m.Name + (m.IsStatic ? " (static)" : ""));
+                }
+            }
+            MpLog.I.Debug(LogCat.PATCH, $"friend logic blocks: {scanned} non-lawn methods scanned for shared bodies in {sw.ElapsedMilliseconds} ms");
+            return r;
+        }
+
+        /// <summary>Every method to block, found by reflection over the game's classes (each override is its own native method).</summary>
+        public static List<MethodBase> Targets()
+        {
+            var asm = typeof(Il2Cpp.Plant).Assembly;
+            var list = new List<MethodBase>();
+            Type[] types;
+            try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException ex) { types = ex.Types.Where(t => t != null).ToArray()!; }
+            foreach (var t in types)
+            {
+                if (t == null || !Bases.Any(b => b.IsAssignableFrom(t))) continue;
+                foreach (var m in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    // Events by name whatever they return: Shooter.AnimShoot returns the Bullet it made and was missed
+                    // while only void methods were taken (visuals run 2: the friend's shoot animation fired peas).
+                    if (((m.ReturnType == typeof(void) && PerFrame.Contains(m.Name)) || Events.Contains(m.Name)) && !m.IsAbstract && !m.ContainsGenericParameters) list.Add(m);
+            }
+            // Lose and victory checks run outside the entities' own methods.
+            void Add(Type t, string n) { try { var m = AccessTools.Method(t, n); if (m != null) list.Add(m); else Failed.Add(t.Name + "." + n + " (not found)"); } catch (Exception ex) { Failed.Add(t.Name + "." + n + ": " + ex.Message); } }
+            Add(typeof(Il2Cpp.GameLose), "HandleGameLose");
+            Add(typeof(Il2Cpp.GameLose), "ProcessZombieEnter");
+            Add(typeof(Il2Cpp.GameLose), "UpdateSecondChanceTimer");
+            Add(typeof(Il2Cpp.GameLose), "OnTriggerEnter2D");
+            Add(typeof(Il2CppGameLevel.BoardVictory), "OnUpdate");
+            // The wave driver: it moves theWave and enermyCount on a friend by itself (run 4: the counter showed 3 against
+            // the host's 1). Waves are the host's; the friend copies the numbers from the host's board state.
+            Add(typeof(Il2Cpp.Board), "NewZombieUpdate");
+            // The mirrored win trophy: it moves by the host's positions, and a friend's click must not run the win
+            // (Clicked leaves the level for the next menu).
+            Add(typeof(Il2Cpp.PrizeMgr), "Update");
+            Add(typeof(Il2Cpp.PrizeMgr), "Click");
+            Add(typeof(Il2Cpp.PrizeMgr), "Clicked");
+            return list;
+        }
+
+        /// <summary>Patches every target. Returns null when all attached, else a short text of what failed (Join is refused).</summary>
+        public static string? Apply(HarmonyLib.Harmony h)
+        {
+            if (Applied) return null;
+            Failed.Clear();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            _prefix ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(Block), BindingFlags.Static | BindingFlags.NonPublic));
+            var targets = Targets();
+            var byBase = new Dictionary<string, int>();
+            // IL2CPP folds identical bodies into one native function and Harmony detours the function: one detour per
+            // address, or the second one calls itself (stack overflow in the first probe run). See NativeCode.
+            var byAddr = new Dictionary<IntPtr, MethodBase>();
+            foreach (var p in HarmonyLib.Harmony.GetAllPatchedMethods())
+            {
+                IntPtr pa = NativeCode.Address(p);
+                if (pa != IntPtr.Zero && !byAddr.ContainsKey(pa)) byAddr[pa] = p;
+            }
+            var foreign = ForeignSharers(targets);
+            _sharedPrefix ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(BlockShared), BindingFlags.Static | BindingFlags.NonPublic));
+            var mine = new HashSet<IntPtr>();
+            foreach (var (km, _) in _patched) { IntPtr ka = NativeCode.Address(km); if (ka != IntPtr.Zero) { mine.Add(ka); byAddr[ka] = km; } }   // kept from a failed removal
+            int covered = 0, folded = 0, merged = 0, empty = 0, checkedType = 0;
+            var foldedNames = new List<string>();
+            var keptForeign = new List<string>();
+            var unblocked = new List<string>();
+            foreach (var m in targets)
+            {
+                string name = m.DeclaringType?.Name + "." + m.Name;
+                try
+                {
+                    IntPtr a = NativeCode.Address(m);
+                    if (a == IntPtr.Zero) { Failed.Add(name + ": native code address unknown"); continue; }
+                    if (mine.Contains(a)) { covered++; folded++; if (foldedNames.Count < 30) foldedNames.Add(name + "=" + byAddr[a].DeclaringType?.Name + "." + byAddr[a].Name); continue; }
+                    // A body that is only `ret` does nothing: nothing to block, and its code is shared by hundreds of methods.
+                    if (NativeCode.IsEmpty(a)) { covered++; empty++; mine.Add(a); byAddr[a] = m; continue; }
+                    var real = byAddr.TryGetValue(a, out var other) ? other : m;
+                    if (real != m) merged++;
+                    // Code shared with a non-lawn class: block only when the object really is a lawn object.
+                    bool shared = foreign.TryGetValue(a, out var sharers);
+                    // A static method with this body would reach the detour with no object: Il2CppInterop would wrap
+                    // whatever its first argument is. Not patched; logged as a lawn method a friend still runs.
+                    if (shared && sharers!.Any(s => s.EndsWith("(static)"))) { unblocked.Add(name + " [code " + NativeCode.Hex(a) + "] <- " + sharers!.Count + " methods: " + string.Join("/", sharers!.Take(12))); mine.Add(a); byAddr[a] = m; continue; }
+                    if (shared) { checkedType++; keptForeign.Add(name + " <- " + string.Join("/", sharers!)); }
+                    var pre = shared ? _sharedPrefix : _prefix;
+                    h.Patch(real, prefix: pre);
+                    _patched.Add((real, pre.method));
+                    mine.Add(a); byAddr[a] = real; covered++;
+                    string b = Bases.FirstOrDefault(x => x.IsAssignableFrom(m.DeclaringType))?.Name ?? m.DeclaringType?.Name ?? "?";
+                    byBase[b] = byBase.TryGetValue(b, out int n) ? n + 1 : 1;
+                }
+                catch (Exception ex) { Failed.Add(name + ": " + ex.Message); }
+            }
+            // The create functions refuse inside a mirror call (Allow); the mirror's own creates run outside one.
+            _noCreate ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoCreate), BindingFlags.Static | BindingFlags.NonPublic));
+            // Every Die and TakeDamage of every zombie and plant class, the base and each override (each is its own native
+            // method; review: 84 TakeDamage overrides skip the base, and Leigon.AnimDie calls Plant.Die).
+            var guarded = CreateFns.Select(x => (x.Item1, x.Item2, (MethodBase?)null)).ToList();
+            try
+            {
+                Type[] zt;
+                try { zt = typeof(Il2Cpp.Zombie).Assembly.GetTypes(); } catch (ReflectionTypeLoadException ex) { zt = ex.Types.Where(t => t != null).ToArray()!; }
+                foreach (var t in zt.Where(t => t != null && (typeof(Il2Cpp.Zombie).IsAssignableFrom(t) || typeof(Il2Cpp.Plant).IsAssignableFrom(t))))
+                    foreach (var dm in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                                 .Where(x => (x.Name == "Die" || x.Name == "TakeDamage") && !x.IsAbstract && !x.ContainsGenericParameters))
+                        guarded.Add((t, dm.Name, dm));
+            }
+            catch (Exception ex) { Failed.Add("Die/TakeDamage guards: " + ex.Message); }
+            var guardAddrs = new HashSet<IntPtr>();
+            foreach (var (ct, cn, known) in guarded)
+            {
+                try
+                {
+                    var cm = known ?? AccessTools.Method(ct, cn) ?? throw new MissingMethodException(ct.Name, cn);
+                    IntPtr ca = NativeCode.Address(cm);
+                    if (NativeCode.IsEmpty(ca)) continue;
+                    if (ca != IntPtr.Zero && !guardAddrs.Add(ca)) continue;   // a folded body already guarded
+                    var real = ca != IntPtr.Zero && byAddr.TryGetValue(ca, out var other) ? other : cm;   // one detour per address
+                    var guard = known != null ? (_noDie ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoDie), BindingFlags.Static | BindingFlags.NonPublic))) : _noCreate;
+                    h.Patch(real, prefix: guard);
+                    _patched.Add((real, guard.method));
+                    if (ca != IntPtr.Zero) byAddr[ca] = real;
+                }
+                catch (Exception ex) { Failed.Add(ct.Name + "." + cn + " (create guard): " + ex.Message); }
+            }
+            MpLog.I.Info(LogCat.PATCH, $"friend logic blocks: {covered}/{targets.Count} methods covered by {_patched.Count} detours in {sw.ElapsedMilliseconds} ms ("
+                + string.Join(", ", byBase.Select(kv => kv.Key + " " + kv.Value)) + $"); {empty} empty bodies left alone, {folded} share code with another lawn method, {merged} with an existing hook, "
+                + $"{checkedType} shared with non-lawn code (type-checked)"
+                + (foldedNames.Count > 0 ? "; folded: " + string.Join(", ", foldedNames) : "")
+                + (Failed.Count > 0 ? "; failed: " + string.Join("; ", Failed.Take(20)) : ""));
+            if (keptForeign.Count > 0) MpLog.I.Info(LogCat.PATCH, "friend logic blocks shared with non-lawn code: " + string.Join("; ", keptForeign));
+            if (unblocked.Count > 0)
+            {
+                // Fail closed (review): a friend with any live lawn method would drift from the host unseen.
+                MpLog.I.Error(LogCat.PATCH, $"friend logic blocks: {unblocked.Count} lawn methods cannot be blocked (body shared with a static method): " + string.Join("; ", unblocked));
+                Failed.Add($"{unblocked.Count} lawn method(s) share code with a static method and cannot be blocked");
+            }
+            if (Failed.Count == 0 && covered >= MinTargets) { _complete = true; return null; }
+            if (covered < MinTargets) Failed.Add($"only {covered} lawn methods found (expected at least {MinTargets})");
+            Remove(h);
+            return string.Join(", ", Failed.Take(5)) + (Failed.Count > 5 ? $" and {Failed.Count - 5} more" : "");
+        }
+
+        /// <summary>Session ended: remove now, or (a level board still standing) once the friend driver has torn it down.</summary>
+        public static void RemoveWhenSafe(HarmonyLib.Harmony h)
+        {
+            if (FusionMP.Level.GameCalls.BoardAlive() && (Blocking || FusionMP.Mirror.FriendMirror.On)) { _removeDeferred = true; _harmony = h; return; }
+            Remove(h);
+        }
+
+        static HarmonyLib.Harmony? _harmony;
+
+        public static void RemoveIfDeferred()
+        {
+            if (!_removeDeferred || _harmony == null) return;
+            _removeDeferred = false;
+            Remove(_harmony);
+        }
+
+        public static void Remove(HarmonyLib.Harmony h)
+        {
+            _removeDeferred = false;
+            Blocking = false;
+            _complete = false;
+            if (_patched.Count == 0) return;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int n = 0;
+            var kept = new List<(MethodBase, MethodInfo)>();
+            foreach (var (m, pre) in _patched)
+            {
+                try { h.Unpatch(m, pre); n++; }
+                catch (Exception ex) { kept.Add((m, pre)); MpLog.I.Warn(LogCat.PATCH, "unpatch " + m.DeclaringType?.Name + "." + m.Name + ": " + ex.Message); }
+            }
+            _patched.Clear();
+            _patched.AddRange(kept);   // still attached: the next Apply must not patch them twice
+            if (kept.Count > 0) MpLog.I.Error(LogCat.PATCH, $"friend logic blocks: {kept.Count} could not be removed; they stay attached (Blocking is off, so they let everything run)");
+            MpLog.I.Info(LogCat.PATCH, $"friend logic blocks removed: {n} methods in {sw.ElapsedMilliseconds} ms");
+        }
+    }
+}

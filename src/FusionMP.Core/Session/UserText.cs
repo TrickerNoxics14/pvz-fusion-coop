@@ -1,0 +1,91 @@
+using FusionMP.Core.Net;
+
+namespace FusionMP.Core.Session
+{
+    public static class UserText
+    {
+        public static string Refused(RefuseReason r, string detail)
+        {
+            switch (r)
+            {
+                case RefuseReason.VersionMismatch: return $"Your game or mods don't match the host's. Different files: {detail}.";
+                case RefuseReason.NameTaken: return $"Someone in this session already uses the name \"{detail}\".";
+                case RefuseReason.WrongPassword: return "Wrong password.";
+                case RefuseReason.SessionFull: return $"This session is full ({JoinRules.MaxPlayers} players).";
+                case RefuseReason.LevelRunning: return "The host is already in a level. Wait for them to return to the menu.";
+                default: return "This FusionMP version can't talk to the host's version.";
+            }
+        }
+
+        /// <summary>Ends a list of differing files that was too long to show whole.</summary>
+        public static string MoreFiles(int count) => $"and {count} more";
+
+        public static string Unreachable(string ip, int port)
+            => $"Couldn't reach {ip}:{port}. Check the host's Radmin IP, that the host pressed Host, and that Windows Firewall allows PvZ Fusion.";
+
+        public static string PortInUse(int port)
+            => $"Port {port} is already in use. Close the other game or pick another port.";
+
+        public const string BadPort = "Port must be a number from 1 to 65535.";
+
+        public const string LeaveConfirm = "You are in a session. Press Esc or Back again to leave it and close.";
+
+        public const string HostLost = "Lost connection to the host.";
+
+        public static string Kicked(string reason) => $"Removed from the session: {reason}";
+
+        // ---- stage 2: levels
+
+        /// <summary>"Ann", "Ann and Bob", "Ann, Bob and Cy".</summary>
+        public static string Names(System.Collections.Generic.IReadOnlyList<string> n)
+            => n.Count == 0 ? "" : n.Count == 1 ? n[0] : string.Join(", ", System.Linq.Enumerable.Take(n, n.Count - 1)) + " and " + n[n.Count - 1];
+
+        public static string SoloReason(string r) => "Multiplayer can't play this level yet (" + r + "), so the host plays it alone.";
+        public static string HostPlayingSolo(string host) => host + " is playing a level alone. You'll be back here when it ends.";
+        public static string WaitingLoad(string names) => "Waiting for " + names + " to load.";
+        public static string WaitingReady(string names) => "Waiting for " + names + " to be ready.";
+        public static string StartWithout(string names) => names + " still hasn't loaded. Press Let's Rock again to start without them.";
+        public static string HostPlaying(string host) => host + " is playing. The shared lawn comes in the next update.";
+        /// <summary>Stage 3a: the friend watches the host's lawn live. Not yet seen by the owner.</summary>
+        public static string HostWatching(string host) => "You are watching " + host + "'s lawn. Planting together comes in the next update.";
+
+        // ---------------------------------------------------------------- playing together (stage 3b)
+        public static string PlayingOn(string host) => "Playing on " + host + "'s lawn";
+        public const string PlayNotYet = "Not yet in multiplayer.";
+        public const string PlayWaiting = "Waiting for the host...";
+        public static string WaitingFor(string names) => "Waiting for " + names + "...";
+        public static string HostPaused(string host) => host + " paused the game.";
+        public const string ContinueWithout = "Continue without";
+        public const string HammerBusy = "The host is busy; try again.";
+        public const string GloveRecharging = "The glove is still recharging.";
+
+        /// <summary>Why the host refused a friend's plant, shovel or collect; "" for Ok.</summary>
+        public static string PlayRefused(FusionMP.Core.Play.Reason r) => r switch
+        {
+            FusionMP.Core.Play.Reason.Ok => "",
+            FusionMP.Core.Play.Reason.NoSun => "Not enough sun.",
+            FusionMP.Core.Play.Reason.Cooling => "That seed is still recharging.",
+            FusionMP.Core.Play.Reason.NotYours => "That is not your seed packet.",
+            FusionMP.Core.Play.Reason.Locked => "You have not unlocked that plant.",
+            FusionMP.Core.Play.Reason.UsedUp => "That seed packet is used up.",
+            FusionMP.Core.Play.Reason.Occupied => "You can't plant there.",
+            FusionMP.Core.Play.Reason.Refused => "The host's game said no.",
+            FusionMP.Core.Play.Reason.Unsupported => PlayNotYet,
+            FusionMP.Core.Play.Reason.Stale => "Too late: the level changed.",
+            FusionMP.Core.Play.Reason.Busy => "Too many clicks; slow down.",
+            _ => "The host said no.",
+        };
+        public const string StartedWithoutYou = "The level started without you.";
+        public const string LevelOver = "The level is over.";
+        public const string GiftSaved = "A gift! The plant is in your Zen Garden.";
+        public const string GiftGardenFull = "A gift, but your Zen Garden has no room for it.";
+        public const string LevelRewarded = "Level complete! It is saved to your game.";
+        public const string Ready = "Ready";
+        public const string Cancel = "Cancel";
+        public const string Leave = "Leave";
+        /// <summary>Stands in for the host's name if the roster does not have it.</summary>
+        public const string TheHost = "The host";
+        public const string BackupFailed = "Couldn't back up your save, so multiplayer did not start.";
+        public static string PatchesMissing(string names) => "Can't start: these parts of the game could not be hooked: " + names + ".";
+    }
+}
