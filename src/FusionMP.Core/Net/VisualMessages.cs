@@ -26,6 +26,12 @@ namespace FusionMP.Core.Net
         Particle = 8,
         /// <summary>NumberPopManager.SetPopUp at (X, Y) with Text, colour A (RGBA), move type B.</summary>
         Pop = 9,
+        /// <summary>CreateParticle.SetParticle(type A, (X, Y, F), row B, set layer): the game's other effect maker.</summary>
+        Effect = 10,
+        /// <summary>A status effect on entity Id (slow, freeze, burn...): effect type A, on or off (Flag), duration F, value X.</summary>
+        Buff = 11,
+        /// <summary>GameAPP.PlaySound(A): a sound of the host's wave code.</summary>
+        Sound = 12,
     }
 
     /// <summary>One visual event. Fields unused by a kind are 0 (and Text null) and do not travel.</summary>
@@ -41,6 +47,9 @@ namespace FusionMP.Core.Net
         public static VisualEvent ZombieFlash(uint id) => new VisualEvent(VisualKind.ZombieFlash, id, 0, 0, 0, 0, 0, 0, false, null);
         public static VisualEvent PlantFlash(uint id) => new VisualEvent(VisualKind.PlantFlash, id, 0, 0, 0, 0, 0, 0, false, null);
         public static VisualEvent Particle(int type, float x, float y, int row, bool lim, float scale) => new VisualEvent(VisualKind.Particle, 0, 0, type, row, x, y, scale, lim, null);
+        public static VisualEvent Effect(int type, float x, float y, float z, int row, bool setLayer) => new VisualEvent(VisualKind.Effect, 0, 0, type, row, x, y, z, setLayer, null);
+        public static VisualEvent Buff(uint id, int type, bool on, float duration, float value) => new VisualEvent(VisualKind.Buff, id, 0, type, 0, value, 0, duration, on, null);
+        public static VisualEvent Sound(int sound) => new VisualEvent(VisualKind.Sound, 0, 0, sound, 0, 0, 0, 0, false, null);
         public static VisualEvent Pop(float x, float y, string text, uint rgba, int moveType) => new VisualEvent(VisualKind.Pop, 0, 0, unchecked((int)rgba), moveType, x, y, 0, false, text);
 
         internal void WriteTo(BinaryWriter w)
@@ -53,7 +62,9 @@ namespace FusionMP.Core.Net
                 case VisualKind.Float: w.Write(Id); w.Write(Hash); w.Write(F); break;
                 case VisualKind.AnimSpeed: w.Write(Id); w.Write(F); break;
                 case VisualKind.ZombieFlash: case VisualKind.PlantFlash: w.Write(Id); break;
-                case VisualKind.Particle: w.Write(A); w.Write(X); w.Write(Y); w.Write(B); w.Write(Flag); w.Write(F); break;
+                case VisualKind.Particle: case VisualKind.Effect: w.Write(A); w.Write(X); w.Write(Y); w.Write(B); w.Write(Flag); w.Write(F); break;
+                case VisualKind.Buff: w.Write(Id); w.Write(A); w.Write(Flag); w.Write(F); w.Write(X); break;
+                case VisualKind.Sound: w.Write(A); break;
                 case VisualKind.Pop:
                     var t = Text ?? "";
                     if (t.Length > MaxText) throw new ArgumentException($"pop text too long: {t.Length} (limit {MaxText})");
@@ -81,6 +92,11 @@ namespace FusionMP.Core.Net
                     int type = r.ReadInt32(); float x = r.ReadSingle(), y = r.ReadSingle(); int row = r.ReadInt32(); bool lim = r.ReadBoolean();
                     return Particle(type, x, y, row, lim, r.ReadSingle());
                 }
+                case VisualKind.Effect:
+                {
+                    int type = r.ReadInt32(); float x = r.ReadSingle(), y = r.ReadSingle(); int row = r.ReadInt32(); bool layer = r.ReadBoolean();
+                    return Effect(type, x, y, r.ReadSingle(), row, layer);
+                }
                 case VisualKind.Pop:
                 {
                     float x = r.ReadSingle(), y = r.ReadSingle(); int rgba = r.ReadInt32(), move = r.ReadInt32();
@@ -90,6 +106,8 @@ namespace FusionMP.Core.Net
                     if (s.Length > MaxText) throw new FrameException("pop text too long: " + s.Length);
                     return Pop(x, y, s, unchecked((uint)rgba), move);
                 }
+                case VisualKind.Buff: { uint id = r.ReadUInt32(); int type = r.ReadInt32(); bool on = r.ReadBoolean(); float d = r.ReadSingle(); return Buff(id, type, on, d, r.ReadSingle()); }
+                case VisualKind.Sound: return Sound(r.ReadInt32());
                 default: throw new FrameException("bad visual kind " + (byte)k);
             }
         }

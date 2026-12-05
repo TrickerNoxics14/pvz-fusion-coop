@@ -131,6 +131,7 @@ namespace FusionMP.Core.Tests
             rig.Pump(() => b.Level.Ended == LevelEndReason.StartedWithoutYou, "Bob told");
             rig.Pump(() => a.Level.Phase == JoinPhase.Started, "Ann started");
             Check.True(rig.Host.LevelStarted, "host started");
+            rig.Pump(() => a.Level.State!.Players.All(p => p.Id != 2), "Ann's picks no longer count Bob");
         }
 
         [Test]

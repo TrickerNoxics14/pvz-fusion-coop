@@ -61,9 +61,11 @@ namespace FusionMP.Play
             Hook(typeof(Board), "GetSun", nameof(SunPre), true);
             Hook(typeof(CardUI), "CDUpdate", nameof(CdPre), true);
             Hook(typeof(Mouse), "TryToSetPlantByGlove", nameof(GlovePre), true);
+            Hook(typeof(Mouse), "ClickCard", nameof(UpgradePre), true);
             Hook(typeof(Mouse), "TryToSetZombieByCard", nameof(ZombiePre), false);
             Hook(typeof(Mouse), "HammerClick", nameof(NotYetBoolPre), false);
             Hook(typeof(Hammer), "Use", nameof(HammerPre), false);
+            Hook(typeof(Wheel), "Use", nameof(WheelPre), true);
             Hook(typeof(Mouse), "LeftClickWithSomeThing", nameof(LawnClickPre), false);
             Hook(typeof(Mouse), "BilliardBall2", nameof(NotYetBoolPre), false);
             Hook(typeof(Mouse), "DisassemblePlant", nameof(NotYetBoolPre), false);
@@ -82,16 +84,18 @@ namespace FusionMP.Play
             if (!on)
             {
                 if (_seq != 0) End("level over");
-                if (j != null) { j.Replies.Clear(); j.Packets.Clear(); j.Belt.Clear(); j.Drops.Clear(); }
+                if (j != null) { j.Replies.Clear(); j.Packets.Clear(); j.Belt.Clear(); j.Drops.Clear(); j.Upgrades.Clear(); }
                 return;
             }
             if (_seq != j!.Level.Seq) Begin(j.Level.Seq);
 
             while (j.Packets.Count > 0) { _packets = j.Packets.Dequeue(); _packetsAt = Time.time; }
             while (j.Belt.Count > 0) FriendBelt.Take(j.Belt.Dequeue());
+            while (j.Upgrades.Count > 0) ShowUpgrades(j.Upgrades.Dequeue());
             while (j.Replies.Count > 0) OnReply(j.Replies.Dequeue());
             FriendBelt.Frame();
             while (j.Drops.Count > 0) FriendDrops.Take(j.Drops.Dequeue());
+            Steer();
             uint picked = FriendDrops.NewlyHeld();
             if (picked != 0) Send(_pending.Take(_seq, picked, Net.NowMs()), $"take card {picked}");
 
@@ -102,9 +106,40 @@ namespace FusionMP.Play
             if (_pending.Open().Any(q => _pending.IsSlow(q.ReqId, now)) && !texting) Say(UserText.PlayWaiting, 1f);
         }
 
+        static bool ZombieBattle => Board.Instance is { } b && b != null && b.boardTag.zombieBattle;
+
+        static bool Is2048 => Board.Instance is { } b && b != null && b.boardTag.is2048;
+
+        /// <summary>Zombies vs Zombies and 2048: the friend's W A S D steer the host's game.</summary>
+        static void Steer()
+        {
+            if (!ZombieBattle && !Is2048) return;
+            int rows = Input.GetKeyDown(KeyCode.W) ? -1 : Input.GetKeyDown(KeyCode.S) ? 1 : 0;
+            int columns = rows != 0 ? 0 : Input.GetKeyDown(KeyCode.A) ? -1 : Input.GetKeyDown(KeyCode.D) ? 1 : 0;
+            if (rows != 0 || columns != 0) _steers.Press(rows, columns, Net.NowMs());
+            SendSteer();
+        }
+
+        static readonly SteerQueue _steers = new SteerQueue();
+
+        /// <summary>The next waiting tap, once the host has answered the last one.</summary>
+        static void SendSteer()
+        {
+            if (_pending.Open().Any(q => q.Kind == ActionKind.Steer)) return;
+            if (_steers.Next(Net.NowMs()) is var (r, c)) Send(_pending.Steer(_seq, r, c, Net.NowMs()), $"steer {r},{c}");
+        }
+
+        /// <summary>Test copies: a steering step without the key (keys cannot be injected).</summary>
+        public static bool BotSteer(int rows, int columns)
+        {
+            if (!Active) return false;
+            _steers.Press(rows, columns, Net.NowMs());   // goes out with the next frame, as a key would
+            return true;
+        }
+
         static void Begin(uint seq)
         {
-            _seq = seq; _pending.Clear(); _packets = null; _warned.Clear(); FriendBelt.Reset(); FriendDrops.Reset();
+            _seq = seq; _wheelFrom = 0; _pending.Clear(); _steers.Clear(); _packets = null; _warned.Clear(); FriendBelt.Reset(); FriendDrops.Reset();
             MpLog.I.Info(LogCat.LEVEL, $"friend play: level {seq} on; my clicks go to the host as requests");
         }
 
@@ -120,7 +155,7 @@ namespace FusionMP.Play
                 if (m != null && c != null) { c.PutDown(); m.ClearItemOnMouse(true); MpLog.I.Info(LogCat.INPUT, $"friend play: card {c.theSeedType} put back at the end"); }
             }
             catch (Exception ex) { MpLog.I.Warn(LogCat.INPUT, "friend play: put back at the end: " + ex.Message); }
-            _seq = 0; _pending.Clear(); _packets = null; FriendBelt.Reset(); FriendDrops.Reset();
+            _seq = 0; _wheelFrom = 0; _pending.Clear(); _steers.Clear(); _packets = null; FriendBelt.Reset(); FriendDrops.Reset();
         }
 
         static void OnReply(ActionReply r)
@@ -138,9 +173,10 @@ namespace FusionMP.Play
             else if (q.Kind == ActionKind.Plant) PutDown(q.PlantType, q.Extra);
             if (q.Kind == ActionKind.Plant && q.EntityId != 0 && r.Reason == Reason.Ok && FriendDrops.Count == 0) FriendBelt.Used(q.EntityId);
             if (q.Kind == ActionKind.Move && r.Reason == Reason.Ok) StartGloveCooldown();
+            if (q.Kind == ActionKind.Steer) { _steers.Done(r.Reason == Reason.Ok, Net.NowMs()); return; }   // retried quietly
             if (r.Reason != Reason.Ok)
                 Say(r.Reason == Reason.Cooling && q.Kind == ActionKind.Move ? UserText.GloveRecharging
-                    : r.Reason == Reason.Cooling && q.Kind == ActionKind.Hammer ? UserText.HammerBusy : UserText.PlayRefused(r.Reason), 2.5f);
+                    : r.Reason == Reason.Cooling && q.Kind == ActionKind.Hammer ? UserText.HammerRecharging : r.Reason == Reason.Cooling && q.Kind == ActionKind.Wheel ? UserText.WheelRecharging : UserText.PlayRefused(r.Reason), 2.5f);
             else if (LastText == UserText.PlayWaiting) Say("", 0f);
         }
 
@@ -212,6 +248,27 @@ namespace FusionMP.Play
                 var cam = Camera.main;
                 if (cam == null) return true;
                 Vector3 w = cam.ScreenToWorldPoint(Input.mousePosition);
+                // Zombies vs Zombies: a click on one of your side's zombies takes its form.
+                // Zombies vs Zombies: a click on one of your side's zombies takes its form. A mirrored zombie answers no
+                // physics query here, so the zombie is found by where it stands (feet at its position, body above).
+                if (ZombieBattle)
+                {
+                    Zombie? best = null; float near = float.MaxValue;
+                    foreach (var z in UnityEngine.Object.FindObjectsOfType<Zombie>())
+                    {
+                        if (z == null || !z.isMindControlled) continue;
+                        Vector3 at = z.transform.position;
+                        float dx = Math.Abs(w.x - at.x), dy = w.y - at.y;
+                        if (dx > 0.8f || dy < -0.4f || dy > 1.7f) continue;
+                        float d = dx + Math.Abs(dy - 0.6f);
+                        if (d < near) { near = d; best = z; }
+                    }
+                    if (best != null && FriendMirror.TryId(best.Pointer, out uint id))
+                    {
+                        Send(_pending.Select(_seq, id, Net.NowMs()), $"take zombie {id}");
+                        return false;
+                    }
+                }
                 ScaryPot? pot = null;
                 foreach (var hit in Physics2D.OverlapPointAll(new Vector2(w.x, w.y)))
                 {
@@ -263,6 +320,43 @@ namespace FusionMP.Play
             return false;
         }
 
+        /// <summary>The Gods levels: the friend's click on an upgrade card goes to the host; nothing is upgraded here.</summary>
+        static bool UpgradePre(CardUI card, ref bool __result)
+        {
+            if (!HostPlay.IsGods) return true;   // anywhere else a card click is a normal pick-up
+            __result = true;
+            if (!Active) return !RefuseOutside("upgrade");
+            try
+            {
+                var cards = Level.GameCalls.BankCards();
+                for (int i = 0, n = 0; cards != null && card != null && i < cards.Count; i++)
+                {
+                    if (cards[i] == null) continue;
+                    if (cards[i].Pointer == card.Pointer) { Send(_pending.Upgrade(_seq, n, Net.NowMs()), $"upgrade card {n}"); break; }
+                    n++;
+                }
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: upgrade click: " + ex); }
+            return false;
+        }
+
+        static void ShowUpgrades(UpgradeState s)
+        {
+            var cards = Level.GameCalls.BankCards();
+            if (cards == null) return;
+            for (int i = 0, n = 0; i < cards.Count && n < s.Cards.Length; i++)
+            {
+                var c = cards[i];
+                if (c == null) continue;
+                var want = s.Cards[n++];
+                if ((int)c.thePlantType == want.Plant && c.theSeedCost == want.Cost) continue;
+                c.thePlantType = (PlantType)want.Plant;
+                c.theSeedCost = want.Cost;
+                c.ChangeCardSprite();
+                MpLog.I.Info(LogCat.INPUT, $"friend play: upgrade card {n - 1} now shows {want.Plant} for {want.Cost}");
+            }
+        }
+
         /// <summary>The friend's glove click: the host moves the plant; the friend's game does nothing but empty its hand.</summary>
         static bool GlovePre(Mouse __instance)
         {
@@ -276,6 +370,32 @@ namespace FusionMP.Play
                 __instance.ClearItemOnMouse(true);   // as the game ends a glove placement
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: glove click: " + ex); }
+            return false;
+        }
+
+        static float _wheelUntil;   // a choice left standing is forgotten with its prompt
+        static uint _wheelFrom;   // the plant this friend chose for the wheelbarrow (0 = none)
+
+        /// <summary>4.2's wheelbarrow, used as the game uses it: first on a plant, then on the cell to take it to. The
+        /// host does both; nothing moves here until it has.</summary>
+        static bool WheelPre(Wheel __instance, Mouse mouse)
+        {
+            if (!Active) return !RefuseOutside("wheelbarrow");
+            try
+            {
+                int row = mouse.theMouseRow, col = mouse.theMouseColumn;
+                uint chosen = Time.unscaledTime < _wheelUntil ? _wheelFrom : 0; _wheelFrom = 0;
+                if (chosen == 0)
+                {
+                    foreach (var p in UnityEngine.Object.FindObjectsOfType<Plant>())
+                        if (p != null && p.thePlantRow == row && p.thePlantColumn == col && FriendMirror.TryId(p.Pointer, out uint id)) { _wheelFrom = id; break; }
+                    if (_wheelFrom != 0) { _wheelUntil = Time.unscaledTime + 8f; Say(UserText.WheelWhere, 8f); }
+                }
+                else { Say("", 0f); Send(_pending.Wheel(_seq, chosen, row, col, Net.NowMs()), $"wheelbarrow plant {chosen} to {row},{col}"); }
+                __instance.PutDown();
+                mouse.ClearItemOnMouse(false);
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: wheelbarrow: " + ex); }
             return false;
         }
 
@@ -391,7 +511,7 @@ namespace FusionMP.Play
         static void CdPre(CardUI __instance)
         {
             var ps = _packets;
-            if (!Active || ps == null || __instance == null || FriendBelt.IdOf(__instance.Pointer) != 0 || FriendDrops.IdOf(__instance.Pointer) != 0) return;
+            if (!Active || ps == null || __instance == null || HostPlay.IsGods || FriendBelt.IdOf(__instance.Pointer) != 0 || FriendDrops.IdOf(__instance.Pointer) != 0) return;
             try
             {
                 Packet? p = null;

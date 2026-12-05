@@ -116,7 +116,7 @@ namespace FusionMP.Mirror
             foreach (var e in _m.Values)
             {
                 var c = (Component)(object)e.Obj;
-                if (c == null || e.Path.Count == 0) continue;
+                if (c == null || e.Path.Count == 0 || e.Obj is PrizeMgr && TrophyShow.Playing) continue;
                 // Bullets are shown at the host's now, extrapolated with their velocity (plan call 9): 100 ms behind, a pea
                 // was up to 1.57 units behind the host's in probe run 2.
                 var (x, y) = e.Kind == EntityKind.Bullet ? e.Path.AtWithVelocity(hostNow, e.Vx, e.Vy, BulletDelayMs + LatencyMs) : e.Path.At(hostNow);
@@ -189,6 +189,15 @@ namespace FusionMP.Mirror
                     case VisualKind.Particle:
                         ParticleManager.Instance?.SetParticle((ParticleType)v.A, new Vector2(v.X, v.Y), v.B, v.Flag, v.F);
                         break;
+                    case VisualKind.Buff:
+                        // Not a mirror create: an effect's own start or end must not damage, kill or make anything here.
+                        LogicBlocks.MirrorCall = false;
+                        if (e!.Obj is Zombie bz) { if (v.Flag) bz.SetEffect((EffectType)v.A, v.F, v.X); else bz.RemoveBuff((EffectType)v.A); }
+                        else if (e.Obj is Plant bp) { if (v.Flag) bp.SetEffect((EffectType)v.A, v.F, v.X); else bp.RemoveBuff((EffectType)v.A); }
+                        break;
+                    case VisualKind.Sound: GameAPP.PlaySound(v.A, 0.5f, 1f); break;
+                    case VisualKind.Effect:
+                        break;   // 4.2 has one effect maker (ParticleManager); this kind is not sent
                     case VisualKind.Pop:
                     {
                         var bo = Board.Instance;
@@ -217,7 +226,7 @@ namespace FusionMP.Mirror
                 if (!_m.TryGetValue(kv.Key, out var e) || (Component)(object)e.Obj == null) { (done ??= new List<uint>()).Add(kv.Key); continue; }
                 try
                 {
-                    if (e.Obj is Zombie z) z.FlashUpdate(); else if (e.Obj is Plant p) p.FlashUpdate();
+                    if (e.Obj is Zombie z) z.FlashUpdate(Time.deltaTime); else if (e.Obj is Plant p) p.FlashUpdate();
                 }
                 catch (Exception ex) { if (_visualErrors++ < 20) MpLog.I.Warn(LogCat.STATE, "mirror: flash: " + ex.Message); }
                 if (now > kv.Value) (done ??= new List<uint>()).Add(kv.Key);
@@ -306,7 +315,8 @@ namespace FusionMP.Mirror
             switch (s.Kind)
             {
                 case EntityKind.Plant: return CreatePlant.Instance.SetPlant(s.Col, s.Row, (PlantType)s.EntityType, null, default, true, false, null);
-                case EntityKind.Zombie: return CreateZombie.Instance.SetZombie(s.Row, (ZombieType)s.EntityType, s.X, false);
+                case EntityKind.Zombie: return (s.Flags & 1) != 0 ? CreateZombie.Instance.SetZombieWithMindControl(s.Row, (ZombieType)s.EntityType, s.X, false)
+                    : CreateZombie.Instance.SetZombie(s.Row, (ZombieType)s.EntityType, s.X, false);
                 case EntityKind.Bullet: return CreateBullet.Instance.SetBullet(s.X, s.Y, s.Row, (BulletType)s.EntityType, (BulletMoveWay)s.Flags, false);
                 case EntityKind.Coin:
                     var go = CreateItem.Instance.SetCoin(Math.Max((int)s.Col, 0), Math.Max((int)s.Row, 0), s.EntityType, 0, new Vector3(s.X, s.Y, 0), true);
@@ -353,19 +363,51 @@ namespace FusionMP.Mirror
 
         static uint LastTick(Mirrored e) => e.LastTick;
 
+        /// <summary>The look of a mind-controlled zombie only (turned round, its tint): the game's SetMindControl also
+        /// runs game logic, which a friend must not.</summary>
+        static void ShowMindControl(Zombie z)
+        {
+            try
+            {
+                z.isMindControlled = true;   // UpdateColor reads it
+                z.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+                if (z.healthText != null) z.healthText.transform.rotation = Quaternion.identity;
+                z.UpdateColor(Zombie.ZombieColor.Default);
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.SPAWN, "mirror: mind control look: " + ex.Message); }
+        }
+
         static void Write(Mirrored e, ushort m)
         {
             var g = e.Got;
             switch (e.Obj)
             {
                 case Plant p:
-                    if ((m & EntityState.HealthBit) != 0) p.thePlantHealth = g.Health;
+                    // A plant's two armor numbers are its star level and its shield.
+                    if ((m & EntityState.Armor1Bit) != 0 && g.Armor1 != p.theLevel)
+                    {
+                        if (g.Armor1 > p.theLevel) { LogicBlocks.MirrorCall = true; try { p.Upgrade(g.Armor1, true, false); } finally { LogicBlocks.MirrorCall = false; } }
+                        p.theLevel = g.Armor1;
+                    }
+                    if ((m & EntityState.Armor2Bit) != 0) p.theShieldHealth = g.Armor2;
+                    if ((m & EntityState.HealthBit) != 0)
+                    {
+                        p.thePlantHealth = g.Health;
+                        // 2048: the tile's number is its health text; tile values are powers of two.
+                        if (g.Health > 0 && Board.Instance != null && Board.Instance.boardTag.is2048)
+                        {
+                            p.thePlantMaxHealth = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)g.Health);
+                            p.UpdateText();
+                        }
+                    }
                     break;
                 case Zombie z:
                     // Armor first: the arm only falls off a zombie without a second armor (BodyTakeDamage checks it).
                     if ((m & EntityState.Armor1Bit) != 0) { ArmorDown(z, false, z.theFirstArmorHealth, g.Armor1); z.theFirstArmorHealth = g.Armor1; }
                     if ((m & EntityState.Armor2Bit) != 0) { ArmorDown(z, true, z.theSecondArmorHealth, g.Armor2); z.theSecondArmorHealth = g.Armor2; }
                     if ((m & EntityState.HealthBit) != 0) { BodyDown(z, z.theHealth, g.Health); z.theHealth = g.Health; }
+                    if ((m & EntityState.RowBit) != 0 && g.Row >= 0) z.theZombieRow = g.Row;   // a steered zombie changes rows
+                    if ((m & EntityState.StatusBit) != 0 && (g.Status & EntityState.MindStatus) != 0 && !z.isMindControlled) ShowMindControl(z);
                     break;
             }
             if ((m & EntityState.Anim) != 0 && g.AnimHash != 0 && e.Obj is Entity en && en.anim != null && NeedsPlay(en.anim, g))
@@ -436,6 +478,8 @@ namespace FusionMP.Mirror
         {
             if (!_m.TryGetValue(id, out var e)) return;
             _m.Remove(id); _ids.Remove(id);
+            // The win animation keeps the object; it only stops being part of the mirrored lawn.
+            if (e.Obj is PrizeMgr && TrophyShow.Playing) return;
             var c = (Component)(object)e.Obj;
             if (c == null) return;
             // Visuals only: never the game's Die, which drops coins, spawns zombies and can end the level (research 7).
@@ -517,6 +561,30 @@ namespace FusionMP.Mirror
                 board.enermyCount = b.Enemies;
             }
             try { InGameUI.Instance?.UpdateSunDisplay(); } catch { }
+            if (board != null && board.boardTag.isTravel) board.thePoints = b.Points;
+            // Chinese Chess: the wave and moves-left board is the host's (this copy's manager does not run by itself).
+            try
+            {
+                if (board != null && board.boardTag.isChess && ChessManager.Instance is { } chess && chess != null)
+                {
+                    chess.restMoveTimes = b.Moves;
+                    var fog = chess.fog != null ? chess.fog : chess.transform.Find("Fog")?.gameObject;
+                    if (fog != null)
+                    {
+                        fog.SetActive(b.FogX != BoardState.NoFog);
+                        if (b.FogX != BoardState.NoFog)
+                        {
+                            var p = fog.transform.localPosition;
+                            p.x = b.FogX / 100f;
+                            fog.transform.localPosition = p;
+                        }
+                    }
+                    LogicBlocks.Allow = true;
+                    try { chess.UpdateText(); }
+                    finally { LogicBlocks.Allow = false; }
+                }
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "mirror: chess board: " + ex.Message); }
             // Puzzle: its own screen shows the sun; a brain the host's zombies ate goes here too.
             try
             {

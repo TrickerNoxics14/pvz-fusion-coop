@@ -13,9 +13,8 @@ using UnityEngine;
 namespace FusionMP.Play
 {
     /// <summary>
-    /// Conveyor levels in co-op (design 2026-12-03): the host's game keeps making belt cards; each new one is dealt to the
-    /// next player in turn (BeltDeal). A friend's card leaves the host's belt and is recreated on the friend's (FriendBelt)
-    /// from a snapshot. All players' cards together fill one belt. Main thread.
+    /// Conveyor levels in co-op: one belt for everyone (owner 2026-12-05). The host's game makes the cards; each friend's
+    /// belt is made to match (FriendBelt, from a snapshot). Whoever uses a card first takes it. Main thread.
     /// </summary>
     public static class HostBelt
     {
@@ -95,8 +94,8 @@ namespace FusionMP.Play
             if (h == null || cm == null || !HostDriver.Belt) return;
             if (Deal == null)
             {
-                Deal = new BeltDeal(); Deal.Join(0);
-                MpLog.I.Info(LogCat.LEVEL, $"level {seq}: conveyor; belt cards are dealt in turn");
+                Deal = new BeltDeal { Shared = true }; Deal.Join(0);
+                MpLog.I.Info(LogCat.LEVEL, $"level {seq}: conveyor; one belt for everyone");
             }
             try
             {
@@ -150,18 +149,21 @@ namespace FusionMP.Play
                 if (_ids.ContainsKey(c.Pointer) || !IsPlantCard(c)) continue;   // a special card stays the host's and takes no turn
                 uint id = _next++;
                 int plant = (int)c.thePlantType;
-                byte to = Deal!.Deal(id, plant);
-                MpLog.I.Info(LogCat.LEVEL, $"belt: card {id} ({(PlantType)plant}) to player {to}");
-                if (to == 0) _ids[c.Pointer] = id;
-                else Destroy(cm, c);
+                Deal!.Deal(id, plant);
+                _ids[c.Pointer] = id;
+                MpLog.I.Info(LogCat.LEVEL, $"belt: card {id} ({(PlantType)plant}) on the belt");
             }
-            // Cards dealt back to the host (a friend dropped).
-            foreach (var card in Deal!.Of(0).Where(x => !_ids.ContainsValue(x.Id)).ToList())
-            {
-                var made = Make(cm, card.Type);
-                if (made == null) break;
-                _ids[made.Pointer] = card.Id;
-            }
+            // A friend used one: it leaves the host's belt too.
+            var left = new HashSet<uint>(Deal!.Of(0).Select(x => x.Id));
+            foreach (var c in OnBelt(cm))
+                if (_ids.TryGetValue(c.Pointer, out uint taken) && !left.Contains(taken)) { _ids.Remove(c.Pointer); Destroy(cm, c); }
+        }
+
+        /// <summary>Before a friend's request is judged: a card the host has just used is no longer there to take.</summary>
+        public static void Refresh()
+        {
+            var cm = Belt;
+            if (Deal != null && cm != null) Cards(cm);
         }
 
         static void Send(FusionMP.Core.Session.HostSession h, uint seq)
@@ -173,7 +175,7 @@ namespace FusionMP.Play
                 var cards = Deal!.Of(id).ToArray();
                 string key = string.Join(",", cards.Select(c => c.Id));
                 if (_sent.TryGetValue(id, out var s) && s.Sent == key && now < s.Due) continue;
-                h.SendBelt(id, new BeltState(seq, cards));
+                h.SendBelt(id, new BeltState(seq, cards.Take(BeltDeal.Cap).ToArray()));
                 _sent[id] = (key, now + SendEveryMs);
             }
         }

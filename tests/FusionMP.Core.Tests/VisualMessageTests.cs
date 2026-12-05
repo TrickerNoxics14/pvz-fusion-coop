@@ -26,7 +26,11 @@ namespace FusionMP.Core.Tests
                 VisualEvent.ZombieFlash(9),
                 VisualEvent.PlantFlash(10),
                 VisualEvent.Particle(33, 4.5f, -1.25f, 2, true, 0.75f),
+                VisualEvent.Effect(57, -2.5f, 1.5f, -3f, 4, true),
                 VisualEvent.Pop(5.5f, 0.5f, "20", 0xFF8000FFu, 1),
+                VisualEvent.Buff(11, 3, true, 4.5f, 0.5f),
+                VisualEvent.Buff(11, 3, false, 0f, 0f),
+                VisualEvent.Sound(34),
             };
             var r = (VisualBatch)RoundTrip(new VisualBatch(4, 1000, all));
             Check.True(r.LevelSeq == 4 && r.HostTick == 1000 && r.Events.Length == all.Length, "batch header");

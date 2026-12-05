@@ -49,7 +49,7 @@ namespace FusionMP.Core.Tests
         [Test]
         public static void LevelEligibility_EachBlockingTag_Blocks()
         {
-            Check.Equal(23, LevelEligibility.BlockingTags.Length);
+            Check.Equal(22, LevelEligibility.BlockingTags.Length);   // 4.2 has no isRogue tag
             Check.True(!LevelEligibility.BlockingTags.Contains("isTutor"), "tutorial levels are played together (owner 2026-12-02)");
             foreach (var t in LevelEligibility.BlockingTags)
             {

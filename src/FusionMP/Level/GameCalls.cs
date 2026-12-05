@@ -212,6 +212,15 @@ namespace FusionMP.Level
         }
 
         /// <summary>Every plant this save has unlocked (the game's own check).</summary>
+        /// <summary>This game's Adventure progress, or null when it cannot be read.</summary>
+        public static Core.Progress.AdvProgress? ReadProgress()
+        {
+            if (!Completion.Ready) return null;
+            var d = Completion.Copy(Il2Cpp.LevelType.Advanture, Core.Progress.CatchUp.Length);
+            d[0] = false;
+            return new Core.Progress.AdvProgress(Il2Cpp.GameAPP.advantureZhouMu, Il2Cpp.GameAPP.advantureLevel, d);
+        }
+
         public static int[] ReadUnlocked()
         {
             var r = new List<int>();

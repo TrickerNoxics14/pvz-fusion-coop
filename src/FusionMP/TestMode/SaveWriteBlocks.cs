@@ -41,6 +41,13 @@ namespace FusionMP.TestMode
 
             Add(h, failed, Find(typeof(Il2CppOpenBLive.Runtime.ConnectViaCode), "Connect"), "ConnectViaCode.Connect", skip);
 
+            // 4.2's NewPVZ mode keeps its own saves under persistentDataPath, past SaveInfo.GetDataPath: the mode stays
+            // closed in a test copy, and its folder points inside the test save if anything still asks.
+            Add(h, failed, Find(typeof(Il2Cpp.MainMenu), "ToNewPvz"), "MainMenu.ToNewPvz", skip);
+            var own = new HarmonyMethod(typeof(SaveWriteBlocks).GetMethod(nameof(NewSaveDir)));
+            Add(h, failed, Find(typeof(Il2CppNewPVZ.GameLevel.NewPlayerSave), "GetPlayerSaveDirectory"), "NewPlayerSave.GetPlayerSaveDirectory", own);
+            Add(h, failed, Find(typeof(Il2CppNewPVZ.GameLevel.PlayerSaveDirectory), "GetDirectory"), "PlayerSaveDirectory.GetDirectory", own);
+
             var rhythm = typeof(Il2CppRhythmGameEditor.RhythmEditorDataManager);
             Add(h, failed, Find(rhythm, "SaveAsJSON"), "RhythmEditorDataManager.SaveAsJSON", skip);
             Add(h, failed, Find(rhythm, "GetSavedCharts"), "RhythmEditorDataManager.GetSavedCharts", new HarmonyMethod(typeof(SaveWriteBlocks).GetMethod(nameof(NoCharts))));
@@ -95,6 +102,13 @@ namespace FusionMP.TestMode
         {
             Note("PlayerSaveMenu.GetPath");
             __result = Path.Combine(TestCopy.SaveDir, "blocked-profile-menu", Path.GetFileName(name ?? "") ?? "");
+            return false;
+        }
+
+        public static bool NewSaveDir(ref string __result)
+        {
+            Note("the NewPVZ save folder");
+            __result = Path.Combine(TestCopy.SaveDir, "NewPvz");
             return false;
         }
 

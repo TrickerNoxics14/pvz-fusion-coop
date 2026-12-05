@@ -49,6 +49,16 @@ namespace FusionMP.TestMode
                 MpLog.I.Error(LogCat.ERROR, $"SAVE ISOLATION FAILED: GetDataPath() returned \"{live}\" but expected \"{TestCopy.SaveDir}\"");
                 return false;
             }
+            // Other mods write under Unity's own data folder (CustomizeLib: Skin/skin.json), past the game's save path.
+            try
+            {
+                if (!PatchDataFolder(h) || !SamePath(ReadDataFolder(), TestCopy.SaveDir))
+                {
+                    MpLog.I.Error(LogCat.ERROR, $"SAVE ISOLATION FAILED: Application.persistentDataPath is \"{ReadDataFolder()}\"");
+                    return false;
+                }
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "SAVE ISOLATION FAILED: data folder redirect threw: " + ex); return false; }
             Applied = true;
             MpLog.I.Info(LogCat.STATE, "save isolation active and verified: GetDataPath() = " + live);
             StartWatcher();
@@ -65,6 +75,16 @@ namespace FusionMP.TestMode
                 "SaveInfo.SaveLastSelectedSave (isolation)", new HarmonyMethod(typeof(SaveIsolation).GetMethod(nameof(SkipPrefix))));
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool PatchDataFolder(HarmonyLib.Harmony h)
+            => Patches.TryPatch(h, typeof(UnityEngine.Application).GetProperty("persistentDataPath")?.GetGetMethod(),
+                "Application.persistentDataPath (isolation)", new HarmonyMethod(typeof(SaveIsolation).GetMethod(nameof(DataFolderPrefix))));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string ReadDataFolder() => UnityEngine.Application.persistentDataPath;
+
+        public static bool DataFolderPrefix(ref string __result) { __result = TestCopy.SaveDir; return false; }
+
         /// <summary>Calls the (patched) game method. Main thread or init only.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static string? ReadDataPath() => Il2Cpp.SaveInfo.GetDataPath();
@@ -80,7 +100,14 @@ namespace FusionMP.TestMode
             catch { return false; }
         }
 
-        public static bool GetDataPathPrefix(ref string __result) { __result = TestCopy.SaveDir; return false; }
+        /// <summary>Test copies: a save profile, as the game lays them out (Saves/name), inside the test save.</summary>
+        public static string? Profile;
+
+        public static bool GetDataPathPrefix(ref string __result)
+        {
+            __result = Profile == null ? TestCopy.SaveDir : Path.Combine(TestCopy.SaveDir, "Saves", Profile);
+            return false;
+        }
         public static bool SkipPrefix() => false;
 
         static void Seed()

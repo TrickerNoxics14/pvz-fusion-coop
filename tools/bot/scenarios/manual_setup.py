@@ -35,6 +35,23 @@ class Setup(play.Play):
             self.soft("to menu", lambda: self.call("P1", "to-menu"))
             time.sleep(6)
         self.call("P1", "lobby-close")
+        if what == "travel":   # Travel Survival with the first round already won: the modifier vote is open
+            self.call("P1", "enter-level", type=3, number=8, timeout_s=60)
+            self.wait_level("P2 on the card screen", "P2", lambda v: v.get("onCardScreen") and v.get("phase") == "Picking", 90)
+            self.call("P1", "pick", plant=1, extra=False)
+            self.call("P2", "pick", plant=0, extra=False)
+            self.call("P2", "start")
+            self.wait_level("P1 sees Bob ready", "P1", lambda v: any(p["id"] == 1 and p["ready"] for p in v.get("players") or []), 10)
+            self.call("P1", "start")
+            self.wait_level("P2 in the level", "P2", lambda v: (v.get("mirror") or {}).get("friendOn") and v.get("gameStatus") == "InGame", 60)
+            self.call("P1", "timescale", value=8.0)
+            end = time.time() + 240
+            while self.level("P1").get("gameStatus") == "InGame" and time.time() < end:
+                self.soft("kill", lambda: self.call("P1", "kill-zombies"))
+                time.sleep(1.0)
+            self.call("P1", "timescale", value=1.0)
+            say(f"READY: the modifier cards are up ({self.level('P1').get('gameStatus')}). Vote in both windows.")
+            return
         if what == "glove":
             self.call("P1", "enter-level", type=0, number=2, timeout_s=60)
             self.wait_level("P2 on the card screen", "P2", lambda v: v.get("onCardScreen") and v.get("phase") == "Picking", 60)
@@ -65,7 +82,7 @@ class Setup(play.Play):
 def main():
     os.environ.setdefault("FUSIONMP_NOPROBE", "1")
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["glove", "iz"])
+    ap.add_argument("what", choices=["glove", "iz", "travel"])
     ap.add_argument("--min-free-gb", type=float)
     args = ap.parse_args()
     out = os.path.join(base.ROOT, "scenario-runs", "manual-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))

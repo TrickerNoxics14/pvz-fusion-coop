@@ -4,6 +4,10 @@
     <AssemblyName>FusionMP</AssemblyName>
     <RootNamespace>FusionMP</RootNamespace>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <!-- Build number for the auto updater: minutes since 2026, as file version 1.high.low.0 (grows on every branch). -->
+    <UpdateBuild>$([System.Convert]::ToInt32($([System.DateTime]::UtcNow.Subtract($([System.DateTime]::Parse('2026-01-01'))).TotalMinutes)))</UpdateBuild>
+    <UpdateBuildHigh>$([MSBuild]::Divide($([MSBuild]::Subtract($(UpdateBuild), $([MSBuild]::Modulo($(UpdateBuild), 65536)))), 65536))</UpdateBuildHigh>
+    <FileVersion>1.$(UpdateBuildHigh).$([MSBuild]::Modulo($(UpdateBuild), 65536)).0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +19,7 @@
     <Reference Include="0Harmony"><HintPath>$(GameDir)\MelonLoader\net6\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppInterop.Runtime"><HintPath>$(GameDir)\MelonLoader\net6\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppInterop.Common"><HintPath>$(GameDir)\MelonLoader\net6\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppNewPVZ"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Il2CppNewPVZ.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2Cppmscorlib"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AnimationModule"><HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>

@@ -24,7 +24,7 @@ def encode_frame(msg_type: int, seq: int, tick: int, payload: bytes = b"") -> by
     return struct.pack("<IHII", HEADER_REST + len(payload), msg_type, seq, tick) + payload
 
 
-PROTOCOL = 10  # must equal FusionMP.Core.Net.Protocol.Version
+PROTOCOL = 13  # must equal FusionMP.Core.Net.Protocol.Version
 
 
 def encode_hello(proto: int, build_hash: str, files, name: str, password: str) -> bytes:
@@ -127,6 +127,7 @@ def decode_level_enter(payload: bytes) -> dict:
     e["forced"] = [r.take("Bi") for _ in range(r.take("H"))]
     e["difficulty"], e["round"] = r.take("i"), r.take("i")
     e["pool"] = [r.take("i") for _ in range(r.take("H"))]
+    e["host_plants"] = [r.take("i") for _ in range(r.take("H"))]
     r.done()
     return e
 

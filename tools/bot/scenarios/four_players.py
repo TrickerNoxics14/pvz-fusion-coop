@@ -118,7 +118,7 @@ class Four(play.Play):
         self.soft("shot", lambda: self.shots("race"))
 
         self.step(5)
-        dave_id = dave.my_id
+        dave_id, had = dave.my_id, [p["type"] for p in dave.packets]
         dave.drop()
         until("P1 waits for Dave", 10, lambda: (lambda w: (None if w["for"] == ["Dave"] and w["timeScale"] == 0 else str(w), w))(self.call("P1", "waiting")))
         self.soft("shot", lambda: self.shots("dave-gone"))
@@ -126,7 +126,7 @@ class Four(play.Play):
         until("Dave back in the level", 15, lambda: (None if dave2.started else "waiting", None))
         until("P1 runs again", 10, lambda: (lambda w: (None if not w["for"] and w["timeScale"] > 0 else str(w), w))(self.call("P1", "waiting")))
         until("Dave's packets back", 5, lambda: (None if dave2.packets else "none", None))
-        check([p["type"] for p in dave2.packets] == [CHERRY], f"Dave has his Cherry Bomb again ({dave2.packets}); he was player {dave_id}, now {dave2.my_id}")
+        check(CHERRY in had and [p["type"] for p in dave2.packets] == had, f"Dave has his own cards again ({dave2.packets}); he was player {dave_id}, now {dave2.my_id}")
 
         self.step(6)
         carol.drop()

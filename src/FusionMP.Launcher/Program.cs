@@ -1,0 +1,198 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net.Http;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using FusionMP.Core.Launch;
+using FusionMP.Core.Update;
+using Mod = FusionMP.Core.Update.Updater;
+
+namespace FusionMP.Launcher
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            ApplicationConfiguration();
+            Application.Run(new LauncherForm(args));
+        }
+
+        static void ApplicationConfiguration()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        }
+    }
+
+    sealed class LauncherForm : Form
+    {
+        const string Releases = "https://github.com/TrickerNoxics14/pvz-fusion-coop/releases/download/fusion-4.2/";
+        static string SettingsFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FusionMP-Launcher-42", "folder.txt");
+
+        readonly Label _folder = new Label { AutoSize = false, Height = 40, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
+        readonly Label _status = new Label { AutoSize = false, Height = 60, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
+        readonly Button _play = Big("Play"), _update = Big("Check for updates"), _install = Big("Install game"), _choose = Big("I already have it...");
+        string? _game;
+
+        /// <summary>This launcher serves 4.2 only: its zip carries this file. An older game must not get 4.2's mod.</summary>
+        static string? Find42(string? folder)
+        {
+            var root = GameInstall.Find(folder);
+            return root != null && File.Exists(Path.Combine(root, "Game Files", "FusionMP-4.2.txt")) ? root : null;
+        }
+        bool _busy;
+
+        static Button Big(string text) => new Button { Text = text, Height = 44, Dock = DockStyle.Top };
+
+        public LauncherForm(string[] args)
+        {
+            Text = "PvZ Fusion 4.2 Co-op";
+            ClientSize = new Size(420, 300);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            Padding = new Padding(24, 8, 24, 8);
+            Font = new Font("Segoe UI", 10f);
+            // Docked from the top: added last, shown first.
+            Controls.AddRange(new Control[] { _status, _choose, _install, _update, _play, _folder });
+            _play.Click += (_, _) => Play();
+            _update.Click += async (_, _) => await CheckForUpdates();
+            _install.Click += async (_, _) => await Install();
+            _choose.Click += (_, _) => Choose();
+            // Closing in the middle of an install would leave gigabytes half unpacked.
+            FormClosing += (_, e) => { if (_busy && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; _status.Text = "Please wait until this finishes."; } };
+            // The launcher next to (or inside) a game folder needs no setting up.
+            _game = Find42(args.Length > 0 ? args[0] : null) ?? Find42(Saved()) ?? Find42(AppContext.BaseDirectory);
+            Show("");
+        }
+
+        static string? Saved()
+        {
+            try { return File.Exists(SettingsFile) ? File.ReadAllText(SettingsFile).Trim() : null; }
+            catch (Exception) { return null; }
+        }
+
+        void Use(string root)
+        {
+            _game = root;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!); File.WriteAllText(SettingsFile, root); }
+            catch (Exception) { }
+        }
+
+        void Show(string status)
+        {
+            string version = "";
+            if (_game != null)
+            {
+                string dll = Path.Combine(GameInstall.ModsDir(_game), Mod.Dll);
+                int build = File.Exists(dll) ? Mod.BuildOf(dll) : 0;
+                version = !File.Exists(dll) ? "The mod is not installed" : build == 0 ? "Mod: older than the updates" : "Mod version " + build;
+            }
+            _folder.Text = _game == null ? "No game yet. Install it from the zip." : version;
+            _status.Text = status;
+            _play.Enabled = _update.Enabled = _game != null;
+        }
+
+        void Busy(bool busy)
+        {
+            _busy = busy;
+            UseWaitCursor = busy;
+            foreach (Control c in Controls) if (c is Button) c.Enabled = !busy;
+            if (!busy) _play.Enabled = _update.Enabled = _game != null;
+        }
+
+        static bool GameRunning() => Process.GetProcessesByName("PlantsVsZombiesRH").Length > 0;
+
+        void Choose()
+        {
+            using var d = new FolderBrowserDialog { Description = "The folder that holds \"Game Files\"", UseDescriptionForTitle = true };
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            var root = Find42(d.SelectedPath);
+            if (root != null) Use(root);
+            Show(root == null ? "There is no 4.2 game in that folder." : "");
+        }
+
+        async Task Install()
+        {
+            using var zip = new OpenFileDialog { Title = "Choose the game zip", Filter = "Zip files|*.zip" };
+            if (zip.ShowDialog(this) != DialogResult.OK) return;
+            using var folder = new FolderBrowserDialog { Description = "Choose a new or empty folder for the game", UseDescriptionForTitle = true };
+            if (folder.ShowDialog(this) != DialogResult.OK) return;
+            string target = folder.SelectedPath, file = zip.FileName;
+            Busy(true);
+            var progress = new Progress<int>(p => _status.Text = $"Installing... {p}%");
+            string? error = await Task.Run(() => GameInstall.Install(file, target, p => ((IProgress<int>)progress).Report(p)));
+            Busy(false);
+            if (error != null) { Show(error); return; }
+            if (Find42(target) == null) { Show("That zip is not the 4.2 game."); return; }
+            Use(Path.GetFullPath(target));
+            await CheckForUpdates();
+        }
+
+        async Task CheckForUpdates()
+        {
+            if (_game == null) return;
+            if (GameRunning()) { Show("Close the game first."); return; }
+            Busy(true);
+            _status.Text = "Checking for updates...";
+            string root = _game, log = "";
+            string result;
+            try
+            {
+                using (var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("FusionMP.Updater.dll")!)
+                {
+                    var plugin = new MemoryStream();
+                    s.CopyTo(plugin);
+                    GameInstall.AddUpdater(root, plugin.ToArray());
+                }
+                var r = await Task.Run(() => Mod.Run(GameInstall.ModsDir(root), FusionMP.Updater.PublicKey.Pem, Fetch,
+                    _ => (bool)Invoke(new Func<bool>(() => MessageBox.Show(this, "A new version is ready. Update now?\nEveryone playing together needs the same version.",
+                        "Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes && !GameRunning())), line => log = line));   // started meanwhile: not now
+                result = r switch
+                {
+                    UpdateResult.UpToDate => "You have the newest version.",
+                    UpdateResult.Updated => "Updated.",
+                    UpdateResult.Declined => "Not updated.",
+                    UpdateResult.Refused => "The update could not be trusted, so nothing changed.",
+                    _ => "Could not check for updates. " + log,
+                };
+            }
+            catch (Exception ex) { result = "Could not update: " + ex.Message; }
+            Busy(false);
+            Show(result);
+        }
+
+        static byte[] Fetch(string name)
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(name == Mod.Dll ? 90 : 8), MaxResponseContentBufferSize = 32 * 1024 * 1024 };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("FusionMP-Launcher");
+            // As the updater plugin: a test may point elsewhere, and whatever answers must carry the owner's signature.
+            string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
+            return http.GetByteArrayAsync(from + name).GetAwaiter().GetResult();
+        }
+
+        /// <summary>The game itself, with the loader's console (4.2: hiding it breaks Fusion+'s card button). (The start script's ModUpdateUtil did not start it on
+        /// the owner's PC, 2026-12-05; the game's exe did.)</summary>
+        async void Play()
+        {
+            if (_game == null) return;
+            if (GameRunning()) { Show("The game is already running."); return; }
+            try
+            {
+                string exe = Path.Combine(_game, "Game Files", "PlantsVsZombiesRH.exe");
+                Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
+                Show("Starting the game...");
+                // The game takes a while to appear: no second start and no update on top of it.
+                _play.Enabled = _update.Enabled = _install.Enabled = _choose.Enabled = false;
+                await Task.Delay(TimeSpan.FromSeconds(25));
+                _install.Enabled = _choose.Enabled = true;
+                Show("");
+            }
+            catch (Exception ex) { Show("Could not start the game: " + ex.Message); }
+        }
+    }
+}

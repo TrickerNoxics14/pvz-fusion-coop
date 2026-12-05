@@ -106,8 +106,12 @@ namespace FusionMP.Play
             return new CursorPos(0, w.x, w.y, item, type, (byte)CursorColors.Valid(Prefs.CursorColour));
         }
 
+        /// <summary>The colour each other player chose in their settings, as their cursor last carried it.</summary>
+        internal static readonly System.Collections.Generic.Dictionary<byte, byte> Choices = new System.Collections.Generic.Dictionary<byte, byte>();
+
         static bool Draw(CursorPos c, string name)
         {
+            Choices[c.Player] = c.Colour;
             var cam = Camera.main;
             var ui = InGameUI.Instance;
             var tpl = UiKit.LoadTemplates();
@@ -122,7 +126,7 @@ namespace FusionMP.Play
                 s.Dot.transform.SetParent(ui.transform, false);
                 var img = s.Dot.AddComponent<Image>(); img.sprite = DotSprite(colour); img.raycastTarget = false;
                 s.Dot.GetComponent<RectTransform>().sizeDelta = new Vector2(44, 44);
-                s.Name = UiKit.Label(tpl, s.Dot.transform, "Name", name, 0, 0, 340, 54, 43, TextAlignmentOptions.Left);
+                s.Name = UiKit.Label(tpl, s.Dot.transform, "Name", name, 0, 0, 340, 44, 33, TextAlignmentOptions.Left);
                 var rt = s.Name.T.GetComponent<RectTransform>();
                 rt.anchorMin = rt.anchorMax = new Vector2(1f, 0f); rt.pivot = new Vector2(0f, 0.5f); rt.anchoredPosition = new Vector2(7, -21);   // just below and right of the dot
                 s.Name.T.raycastTarget = false;

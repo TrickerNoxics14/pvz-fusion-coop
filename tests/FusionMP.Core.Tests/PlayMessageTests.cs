@@ -62,7 +62,7 @@ namespace FusionMP.Core.Tests
         [Test]
         public static void Play_HostileValues_Refused()
         {
-            Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "09" + GoldenRequest.Substring(14)));  // kind 9
+            Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "0d" + GoldenRequest.Substring(14)));  // kind 13
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "00" + GoldenRequest.Substring(14)));  // kind 0
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 22) + "02" + GoldenRequest.Substring(24)));  // extra 2
             Check.Throws<FrameException>(() => Raw(MsgType.ActionReply, "05000000" + "0700" + "0b" + "09000000"));                              // reason 11

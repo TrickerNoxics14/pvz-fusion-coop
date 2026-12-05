@@ -10,7 +10,7 @@ namespace FusionMP.Core.Net
         public const int MaxPackets = 64;
     }
 
-    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8 }
+    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8, Steer = 9, Select = 10, Upgrade = 11, Wheel = 12 }
 
     /// <summary>Friend to host: plant from a packet on a cell, shovel a plant (EntityId), collect a coin (EntityId) move a plant (EntityId) to a cell with the glove, swing the hammer at a world point (Col = x, Row = y, hundredths), or send a zombie of PlantType (a zombie type) into Row (I, Zombie).</summary>
     public sealed record ActionRequest(uint LevelSeq, ushort ReqId, ActionKind Kind, int PlantType, bool Extra, short Row, short Col, uint EntityId) : IMessage
@@ -26,8 +26,32 @@ namespace FusionMP.Core.Net
         {
             uint seq = r.ReadUInt32(); ushort id = r.ReadUInt16();
             byte k = r.ReadByte();
-            if (k < 1 || k > 8) throw new FrameException("bad action kind " + k);
+            if (k < 1 || k > 12) throw new FrameException("bad action kind " + k);
             return new ActionRequest(seq, id, (ActionKind)k, r.ReadInt32(), Wire.ReadBool(r), r.ReadInt16(), r.ReadInt16(), r.ReadUInt32());
+        }
+    }
+
+    /// <summary>One of the lawn's upgrade cards (The Gods levels): the plant it shows now and its price.</summary>
+    public sealed record UpgradeCard(int Plant, int Cost);
+
+    /// <summary>Host to friends: the upgrade cards, in bank order.</summary>
+    public sealed record UpgradeState(uint LevelSeq, UpgradeCard[] Cards) : IMessage
+    {
+        public MsgType Type => MsgType.UpgradeState;
+
+        public void Write(BinaryWriter w)
+        {
+            w.Write(LevelSeq);
+            MWire.WCount(w, Cards.Length, PlayCaps.MaxPackets, "upgrade cards");
+            foreach (var c in Cards) { w.Write(c.Plant); w.Write(c.Cost); }
+        }
+
+        public static UpgradeState Read(BinaryReader r)
+        {
+            uint seq = r.ReadUInt32();
+            var cards = new UpgradeCard[MWire.Count(r, PlayCaps.MaxPackets, "upgrade cards")];
+            for (int i = 0; i < cards.Length; i++) cards[i] = new UpgradeCard(r.ReadInt32(), r.ReadInt32());
+            return new UpgradeState(seq, cards);
         }
     }
 

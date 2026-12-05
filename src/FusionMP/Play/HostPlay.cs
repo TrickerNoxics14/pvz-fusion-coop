@@ -87,6 +87,7 @@ namespace FusionMP.Play
             if (_seq != h.LevelSeq) Begin(h.Level);
             HostBelt.Frame(_seq);
             HostDrops.Frame(_seq, _banks.Keys);
+            SendUpgradeCards(h);
 
             float dt = Time.deltaTime;   // scaled game time: 0 while paused
             foreach (var b in _banks.Values) b.Tick(dt);
@@ -114,9 +115,30 @@ namespace FusionMP.Play
             }
         }
 
+        static long _upgradesAt;
+
+        /// <summary>The Gods levels: the cards are upgrade buttons; friends show the host's plant and price on each.</summary>
+        static void SendUpgradeCards(FusionMP.Core.Session.HostSession h)
+        {
+            if (!IsGods || Net.NowMs() < _upgradesAt) return;
+            _upgradesAt = Net.NowMs() + 250;
+            var cards = Level.GameCalls.BankCards();
+            if (cards == null) return;
+            var list = new List<UpgradeCard>();
+            for (int i = 0; i < cards.Count && list.Count < PlayCaps.MaxPackets; i++)
+                if (cards[i] != null) list.Add(new UpgradeCard((int)cards[i].thePlantType, cards[i].theSeedCost));
+            var state = new UpgradeState(_seq, list.ToArray());
+            foreach (var id in _banks.Keys) h.SendUpgrades(id, state);
+        }
+
+        internal static bool IsGods => Board.Instance is { } b && b != null && b.boardTag.isShooting;
+
         static ActionReply Handle(byte who, ActionRequest q)
         {
             if (!_banks.TryGetValue(who, out var bank)) return new ActionReply(q.LevelSeq, q.ReqId, Reason.Stale, q.EntityId);
+            // Chinese Chess: friends move pieces; the shop (a changing set of cards) is the host's.
+            if (q.Kind == ActionKind.Plant && Board.Instance != null && Board.Instance.boardTag.isChess)
+                return new ActionReply(q.LevelSeq, q.ReqId, Reason.Unsupported, q.EntityId);
             if (q.Kind == ActionKind.Plant)
             {
                 string? special = null;
@@ -129,7 +151,8 @@ namespace FusionMP.Play
                 }
             }
             // A vase card is named by its number; any other card is the player's own packet.
-            var belt = HostDrops.Deal != null && (q.Kind == ActionKind.Take || q.EntityId != 0) ? HostDrops.Deal : HostBelt.Deal;
+            var belt = q.Kind == ActionKind.Take || BeltDeal.IsDropped(q.EntityId) ? HostDrops.Deal : HostBelt.Deal;
+            if (belt != null && belt == HostBelt.Deal) HostBelt.Refresh();
             try { return PlayRules.Handle(bank, _board, q, who, belt); }
             catch (Exception ex)
             {
@@ -339,6 +362,37 @@ namespace FusionMP.Play
                 if (tower != null && InGameUI.Instance != null) tower.SetTowards(InGameUI.Instance.towards);
             }
 
+            static ZombieBattleManager? Battle => GameAPP.board != null && Board.Instance != null && Board.Instance.boardTag.zombieBattle ? ZombieBattleManager.Instance : null;
+
+            /// <summary>2048: one slide, as the host's own key (ignored while the last one still moves).</summary>
+            static bool Slide(int rows, int columns)
+            {
+                var g = UnityEngine.Object.FindObjectOfType<Game2048Manager>();
+                // The game's own keys work only while playing: no slide while paused or in a menu.
+                if (g == null || g.isAnimating || GameAPP.theGameStatus != GameStatus.InGame) return false;
+                g.StartCoroutine(rows < 0 ? g.MoveUpWithAnimation() : rows > 0 ? g.MoveDownWithAnimation()
+                    : columns < 0 ? g.MoveLeftWithAnimation() : g.MoveRightWithAnimation());
+                return true;
+            }
+
+            public bool Steer(int rows, int columns)
+            {
+                if (Board.Instance != null && Board.Instance.boardTag.is2048) return Slide(rows, columns);
+                var m = Battle;
+                if (m == null || m.controlledZombie == null) return false;
+                m.MoveBox(m.zombieBox.x + columns, m.zombieBox.y + rows);   // as the host's own W A S D
+                return true;
+            }
+
+            public bool Select(uint id)
+            {
+                var m = Battle;
+                var z = HostCapture.ObjOf(id)?.TryCast<Zombie>();
+                if (m == null || z == null || !z.isMindControlled) return false;
+                m.SelectZombie(z);
+                return true;
+            }
+
             public bool Break(int row, int col) => HostDrops.Deal != null && HostDrops.Break(row, col);
             public int TakeDrop(uint id) => HostDrops.Deal != null ? HostDrops.Take(id) : -1;
 
@@ -359,7 +413,15 @@ namespace FusionMP.Play
                     }
                     x = Mouse.Instance.GetBoxXFromColumn(Math.Max(col, first));
                 }
-                var z = CreateZombie.Instance.SetZombie(row, (ZombieType)type, x, false);
+                // Zombies vs Zombies: the card's zombie fights on the players' side, in the clicked column.
+                bool battle = b.boardTag.zombieBattle;
+                if (battle)
+                {
+                    if (col < 0 || col >= b.columnNum || Mouse.Instance == null) return false;
+                    x = Mouse.Instance.GetBoxXFromColumn(col);
+                }
+                var z = battle ? CreateZombie.Instance.SetZombieWithMindControl(row, (ZombieType)type, x, false)
+                    : CreateZombie.Instance.SetZombie(row, (ZombieType)type, x, false);
                 if (z == null) return false;
                 b.UseSun(cost);
                 MpLog.I.Info(LogCat.INPUT, $"play: player {owner} sends {(ZombieType)type} into row {row} (cost {cost})");
@@ -370,6 +432,7 @@ namespace FusionMP.Play
             {
                 var hammer = UnityEngine.Object.FindObjectOfType<Hammer>();
                 if (hammer == null || !hammer.gameObject.activeInHierarchy) return Reason.Unsupported;
+                if (!hammer.avaliable) return Reason.Cooling;   // 4.2: the hammer tool on ordinary levels recharges
                 var m = Mouse.Instance;
                 if (m == null || m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Cooling;   // the host is holding something
                 if (_hammerAt.TryGetValue(owner, out float last) && Time.time - last < HammerGap) return Reason.Busy;
@@ -379,16 +442,108 @@ namespace FusionMP.Play
                 float cd = hammer.CD, full = hammer.fullCD;
                 string near = string.Join(" ", UnityEngine.Object.FindObjectsOfType<Zombie>().Select(z => z.GetComponent<Collider2D>()).Where(c => c != null)
                     .Select(c => $"[{c.bounds.min.x:0.00},{c.bounds.min.y:0.00}..{c.bounds.max.x:0.00},{c.bounds.max.y:0.00}]").Take(4));
-                if (!HostPointer.At(x, y, () => hammer.Use(m))) return Reason.Unsupported;
+                // 4.2, ordinary levels: Use only starts the swing; the blow lands later where the hammer itself is (its
+                // animation's AnimCrush, which also puts it back), so it is picked up and carried to the friend's spot.
+                // On hammer levels Use reads the pointer itself.
+                if (Board.Instance != null && !Board.Instance.boardTag.isHammerZombie)
+                {
+                    hammer.PickUp();
+                    hammer.transform.position = new Vector3(x, y, hammer.transform.position.z);
+                }
+                if (!HostPointer.At(x, y, () => hammer.Use(m))) { hammer.PutDown(); return Reason.Unsupported; }
                 MpLog.I.Info(LogCat.INPUT, $"play: hammer cd {cd:0.##}/{full:0.##} -> {hammer.CD:0.##} avail {hammer.avaliable}; zombie boxes {near}");
                 MpLog.I.Info(LogCat.INPUT, $"play: player {owner} hammers at ({x:0.00},{y:0.00})");
                 return Reason.Ok;
+            }
+
+            public Reason Upgrade(int card, int owner)
+            {
+                var cards = Level.GameCalls.BankCards();
+                if (!IsGods || cards == null) return Reason.Unsupported;
+                CardUI? c = null;
+                for (int i = 0, n = 0; i < cards.Count; i++)
+                    if (cards[i] != null && n++ == card) { c = cards[i]; break; }
+                if (c == null) return Reason.Refused;
+                if (Board.Instance.theSun < c.theSeedCost) return Reason.NoSun;
+                if (!c.isAvailable) return Reason.Cooling;
+                int type = (int)c.thePlantType, sun = Board.Instance.theSun;
+                var m = Mouse.Instance;
+                if (m == null || m.theItemOnMouse != null || m.theCardOnMouse != null) return Reason.Busy;   // the host is holding something
+                m.ClickCard(c);   // as the host's own click: every Gods level's upgrade goes through it
+                if ((int)c.thePlantType == type && Board.Instance.theSun == sun) return Reason.Refused;
+                MpLog.I.Info(LogCat.INPUT, $"play: player {owner} upgrades card {card}: {type} -> {c.thePlantType} (sun {sun} -> {Board.Instance.theSun})");
+                return Reason.Ok;
+            }
+
+            /// <summary>Mouse.MousePosition is read only and the game reads its field directly (offset 152 in this build,
+            /// ISIL of get_MousePosition). Written, then read back: false when it is not where we think.</summary>
+            static bool SetMouseAt(Mouse m, Vector2 at)
+            {
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 152, BitConverter.SingleToInt32Bits(at.x));
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 156, BitConverter.SingleToInt32Bits(at.y));
+                var now = m.MousePosition;
+                return now.x == at.x && now.y == at.y;
+            }
+
+            public Reason Wheel(uint id, int row, int col, int owner)
+            {
+                var src = HostCapture.ObjOf(id)?.TryCast<Plant>();
+                if (src == null || _shovelled.Contains(id) || !OnLawn(row, col)) return Reason.Refused;
+                var wheel = UnityEngine.Object.FindObjectOfType<Wheel>();
+                var m = Mouse.Instance;
+                if (wheel == null || m == null || !wheel.gameObject.activeInHierarchy) return Reason.Unsupported;
+                if (!wheel.avaliable || wheel.CD < wheel.fullCD) return Reason.Cooling;   // used earlier this frame: not marked unavailable yet
+                // The host holding something, or its own barrow loaded, is left alone.
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null || wheel.thePlantType != PlantType.Nothing) return Reason.Busy;
+                int fromRow = src.thePlantRow, fromCol = src.thePlantColumn;
+                if (fromRow == row && fromCol == col) return Reason.Refused;
+                float cd = wheel.CD; bool ready = wheel.avaliable;
+                int wasRow = m.theMouseRow, wasCol = m.theMouseColumn;
+                var wasAt = m.MousePosition;
+                // It finds the plant with a ray at the mouse's own position, and places by the mouse's cell.
+                var at = (Vector2)src.transform.position + new Vector2(0f, 0.4f);
+                var to = new Vector2(m.GetBoxXFromColumn(col), m.GetBoxYFromRow(row) + 0.4f);
+                try
+                {
+                    // The game's own two uses (load at the plant's cell, unload at the other); it reads the mouse's cell.
+                    m.theMouseRow = fromRow; m.theMouseColumn = fromCol; if (!SetMouseAt(m, at)) return Reason.Unsupported;
+                    // The game takes the top plant of the cell, which on a stacked cell may not be the one named.
+                    var there = new List<Plant>();
+                    var hit = m.GetPlantsOnMouse();
+                    if (hit != null) for (int i = 0; i < hit.Count; i++) if (hit[i] != null) there.Add(hit[i]);
+                    wheel.PickUp(); wheel.Use(m);
+                    if (wheel.thePlantType == PlantType.Nothing) { wheel.PutDown(); MpLog.I.Warn(LogCat.INPUT, $"play: wheelbarrow found no plant at {fromRow},{fromCol}"); return Reason.Refused; }
+                    var carried = wheel.thePlantType;
+                    var taken = src.thePlantType == carried ? src : there.FirstOrDefault(x => x.thePlantType == carried);
+                    if (taken != null && HostCapture.TryId(taken.Pointer, out uint takenId))
+                    {
+                        PlacingOwner = HostCapture.OwnerOf(takenId);
+                        _shovelled.Add(takenId);   // gone this frame: nothing else may act on it
+                    }
+                    bool PutBack()
+                    {
+                        m.theMouseRow = fromRow; m.theMouseColumn = fromCol; SetMouseAt(m, at);
+                        wheel.PickUp(); wheel.Use(m);
+                        bool back = wheel.thePlantType == PlantType.Nothing;
+                        if (back) { wheel.CD = cd; wheel.avaliable = ready; }   // nothing moved: no recharge
+                        MpLog.I.Write(LogCat.INPUT, back ? LogLevel.Warn : LogLevel.Error, $"play: wheelbarrow could not unload {carried} at {row},{col}; put back: {back}" + (back ? "" : " (it is still in the host's wheelbarrow)"));
+                        return back;
+                    }
+                    if (!CreatePlant.Instance.CheckBox(col, row, carried)) { PutBack(); return Reason.Occupied; }
+                    m.theMouseRow = row; m.theMouseColumn = col; SetMouseAt(m, to);
+                    wheel.PickUp(); wheel.Use(m);
+                    if (wheel.thePlantType != PlantType.Nothing) { PutBack(); return Reason.Occupied; }
+                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s wheelbarrow: {carried} {fromRow},{fromCol} -> {row},{col}");
+                    return Reason.Ok;
+                }
+                finally { m.theMouseRow = wasRow; m.theMouseColumn = wasCol; SetMouseAt(m, wasAt); PlacingOwner = 0; }
             }
 
             public Reason Move(uint id, int row, int col, int owner)
             {
                 var src = HostCapture.ObjOf(id)?.TryCast<Plant>();
                 if (src == null || _shovelled.Contains(id) || !OnLawn(row, col)) return Reason.Refused;
+                if (Board.Instance != null && Board.Instance.boardTag.isChess) return ChessMove(src, row, col, owner);
                 var glove = UnityEngine.Object.FindObjectOfType<Glove>();
                 if (glove == null || !glove.gameObject.activeInHierarchy) return Reason.Unsupported;
                 if (_gloveReadyAt.TryGetValue(owner, out float ready) && Time.time < ready) return Reason.Cooling;
@@ -406,8 +561,33 @@ namespace FusionMP.Play
                 return Reason.Ok;
             }
 
+            /// <summary>Chinese Chess: the game's own glove placing, which checks the piece's rule, captures and counts the turn.
+            /// It reads the mouse, so the friend's square is the pointer for this one call; the host holds nothing.</summary>
+            Reason ChessMove(Plant piece, int row, int col, int owner)
+            {
+                var m = Mouse.Instance;
+                if (m == null) return Reason.Unsupported;
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Busy;   // the host is holding something
+                if (piece.thePlantRow == row && piece.thePlantColumn == col) return Reason.Unsupported;
+                float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
+                int from = piece.thePlantRow * 100 + piece.thePlantColumn;
+                var heldType = m.thePlantTypeOnMouse;
+                try
+                {
+                    m.thePlantOnGlove = piece;
+                    m.thePlantTypeOnMouse = piece.thePlantType;
+                    m.theMouseColumn = col; m.theMouseRow = row;
+                    if (!HostPointer.At(x, y, () => m.TryToSetPlantByGlove())) return Reason.Unsupported;
+                }
+                finally { m.thePlantOnGlove = null; m.thePlantTypeOnMouse = heldType; }
+                bool moved = piece != null && piece.thePlantRow == row && piece.thePlantColumn == col;
+                MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s chess move to {row},{col}: {(moved ? "done" : "refused by the game")} (from {from})");
+                return moved ? Reason.Ok : Reason.Refused;
+            }
+
             public bool Remove(uint id)
             {
+                if (Board.Instance != null && Board.Instance.boardTag.isChess) return false;   // chess pieces are never shovelled
                 if (_shovelled.Contains(id)) return false;   // already shovelled this frame (the object lives until the frame ends)
                 var p = HostCapture.ObjOf(id)?.TryCast<Plant>();
                 if (p == null) return false;

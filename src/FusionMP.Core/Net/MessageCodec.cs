@@ -34,6 +34,9 @@ namespace FusionMP.Core.Net
                     case MsgType.Pong: m = Pong.Read(r); break;
                     case MsgType.Bye: m = Bye.Read(r); break;
                     case MsgType.LevelEnter: m = LevelEnter.Read(r); break;
+                    case MsgType.HostProgress: m = HostProgress.Read(r); break;
+                    case MsgType.ModifierBallot: m = ModifierBallot.Read(r); break;
+                    case MsgType.ModifierCast: m = ModifierCast.Read(r); break;
                     case MsgType.LevelLoaded: m = LevelLoaded.Read(r); break;
                     case MsgType.MyPicks: m = MyPicks.Read(r); break;
                     case MsgType.PickState: m = PickState.Read(r); break;
@@ -56,6 +59,7 @@ namespace FusionMP.Core.Net
                     case MsgType.LevelWon: m = LevelWon.Read(r); break;
                     case MsgType.GardenGift: m = GardenGift.Read(r); break;
                     case MsgType.DropState: m = DropState.Read(r); break;
+                    case MsgType.UpgradeState: m = UpgradeState.Read(r); break;
                     default: throw new FrameException("unknown message type " + (ushort)f.Type);
                 }
             }

@@ -73,6 +73,8 @@ namespace FusionMP.Core.Net
     /// <summary>One entity's changed field groups. Only the groups in Mask are on the wire.</summary>
     public readonly record struct EntityState(uint Id, ushort Mask, float X, float Y, int Health, int Armor1, int Armor2, ushort Status, int AnimHash, float AnimTime, sbyte Row, float Speed)
     {
+        /// <summary>Zombies only: set in Status while the host's zombie is mind-controlled (ZombieStatus stays small).</summary>
+        public const ushort MindStatus = 0x8000;
         public const ushort Pos = 1, HealthBit = 2, Armor1Bit = 4, Armor2Bit = 8, StatusBit = 16, Anim = 32, RowBit = 64, SpeedBit = 128;
         public const ushort AllMask = 255;
 
@@ -169,11 +171,21 @@ namespace FusionMP.Core.Net
         /// <summary>I, Zombie: bit r set while row r still has its brain.</summary>
         public byte Brains { get; init; }
 
+        /// <summary>Chinese Chess: moves left in this turn.</summary>
+        public byte Moves { get; init; }
+
+        /// <summary>Chinese Chess: the fog's local x in hundredths; <see cref="NoFog"/> when it is not shown.</summary>
+        public short FogX { get; init; } = NoFog;
+        public const short NoFog = short.MinValue;
+
+        /// <summary>Travel Survival: the host's points.</summary>
+        public int Points { get; init; }
+
         public MsgType Type => MsgType.BoardState;
         public void Write(BinaryWriter w) { w.Write(LevelSeq); WriteBody(w); }
-        internal void WriteBody(BinaryWriter w) { w.Write(HostTick); w.Write(Sun); w.Write(Wave); w.Write(MaxWave); w.Write(Progress); w.Write(Flags); w.Write(TimeScale); w.Write(Enemies); w.Write(HugeWaves); w.Write(FinalWaves); w.Write(Brains); }
+        internal void WriteBody(BinaryWriter w) { w.Write(HostTick); w.Write(Sun); w.Write(Wave); w.Write(MaxWave); w.Write(Progress); w.Write(Flags); w.Write(TimeScale); w.Write(Enemies); w.Write(HugeWaves); w.Write(FinalWaves); w.Write(Brains); w.Write(Moves); w.Write(FogX); w.Write(Points); }
         internal static BoardState ReadBody(BinaryReader r, uint seq)
-            => new BoardState(seq, r.ReadUInt32(), r.ReadInt32(), r.ReadInt16(), r.ReadInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadInt32(), r.ReadUInt16(), r.ReadUInt16()) { Brains = r.ReadByte() };
+            => new BoardState(seq, r.ReadUInt32(), r.ReadInt32(), r.ReadInt16(), r.ReadInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadInt32(), r.ReadUInt16(), r.ReadUInt16()) { Brains = r.ReadByte(), Moves = r.ReadByte(), FogX = r.ReadInt16(), Points = r.ReadInt32() };
         public static BoardState Read(BinaryReader r) => ReadBody(r, r.ReadUInt32());
     }
 

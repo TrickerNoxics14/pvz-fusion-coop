@@ -56,7 +56,10 @@ class Challenges(play.Play):
         time.sleep(1.5)
         banks = {c: [k for k in self.call(c, "bank").get("cards") or [] if k] for c in COPIES}
         row["dealt"] = {c: [k["type"] for k in banks[c]] for c in COPIES}
-        check(not (set(row["dealt"]["P1"]) & set(row["dealt"]["P2"])), f"no card is in both banks ({row['dealt']})")
+        if row["n"] in (15, 17):   # Plant Gacha: each player has their own gift box
+            check(row["dealt"] == {"P1": [256], "P2": [256]}, f"a gift box each ({row['dealt']})")
+        else:
+            check(not (set(row["dealt"]["P1"]) & set(row["dealt"]["P2"])), f"no card is in both banks ({row['dealt']})")
         row["share"] = {p["id"]: p.get("share") for p in self.level("P1").get("players") or []}
         for c, wanted in (("P1", (1, 3)), ("P2", (0, 5))):
             for t in wanted:
@@ -101,8 +104,11 @@ class Challenges(play.Play):
             row["click"] = "no card"
             return
         k = next((q for q in cards if q["cd"] >= q["fullCd"]), cards[0])
-        self.click("P2", k["x"], k["y"], wait=0.6)
-        self.click("P2", play.COL_X(3), play.ROW_Y(1), wait=1.0)
+        for r, c in ((1, 3), (0, 4), (0, 6), (4, 6)):   # a pool map has water where a lawn has rows
+            self.click("P2", k["x"], k["y"], wait=0.6)
+            self.click("P2", play.COL_X(c), play.ROW_Y(r), wait=1.0)
+            if {(p["type"], p["row"], p["col"]) for p in self.play("P1").get("plants") or []} - before:
+                break
         after = {(p["type"], p["row"], p["col"]) for p in self.play("P1").get("plants") or []}
         row["click"] = {"card": k["type"], "reply": self.play("P2").get("lastText") if self.reply_count() > n0 else "no request", "new": sorted(after - before)}
         row["after_click"] = self.same("after the friend's click")

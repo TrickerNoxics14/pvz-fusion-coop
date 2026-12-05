@@ -24,6 +24,7 @@ namespace FusionMP.Level
             var won = j.Won;
             if (won == null) return;
             j.Won = null;
+            if (GameCalls.BoardAlive()) FusionMP.Mirror.TrophyShow.Play();
             try
             {
                 bool challenge = GameCalls.BoardAlive() && (GameAPP.theBoardType == LevelType.Challenge || GameAPP.theBoardType == LevelType.IZ);
@@ -35,14 +36,13 @@ namespace FusionMP.Level
                 }
                 if (challenge) { TakeChallenge(won.Coins); return; }
                 int level = GameAPP.theBoardLevel, current = GameAPP.advantureLevel;
-                var done = GameAPP.advLevelCompleted;
-                var copy = done == null ? Array.Empty<bool>() : done.ToArray();
+                var copy = Completion.Ready ? Completion.Copy(LevelType.Advanture, Math.Max(Core.Progress.CatchUp.Length, level + 1)) : Array.Empty<bool>();
                 var (mark, advance) = Reward.For(level, copy, current);
-                if (!mark || done == null) { MpLog.I.Warn(LogCat.LEVEL, $"reward: no reward for level {level} ({copy.Length} entries)"); return; }
+                if (!mark || copy.Length == 0) { MpLog.I.Warn(LogCat.LEVEL, $"reward: no reward for level {level} ({copy.Length} entries)"); return; }
                 var save = SaveInfo.Instance;
                 if (save == null) { MpLog.I.Error(LogCat.ERROR, "reward: no save object; level " + level + " not saved"); return; }
                 MpLog.I.Info(LogCat.LEVEL, $"reward: level {level} (completed before: {copy[level]}), on level {current}, advance {advance}, coins {won.Coins}, money {GameAPP.theMoneyCount}, round {GameAPP.advantureZhouMu}");
-                done[level] = true;
+                Completion.Mark(LevelType.Advanture, level);
                 if (advance)
                 {
                     // The game's own step, on an inactive prize that never starts.
@@ -66,12 +66,13 @@ namespace FusionMP.Level
         {
             int level = GameAPP.theBoardLevel;
             // A puzzle win has its own list (PrizeMgr.Clicked).
-            var done = GameAPP.theBoardType == LevelType.IZ ? GameAPP.IZLevelCompleted
-                : GameAPP.theBoardType == LevelType.Survival ? GameAPP.survivalLevelCompleted : GameAPP.clgLevelCompleted;
+            var kind = GameAPP.theBoardType == LevelType.IZ ? LevelType.IZ
+                : GameAPP.theBoardType == LevelType.Survival ? LevelType.Survival : LevelType.Challenge;
             var save = SaveInfo.Instance;
-            if (done == null || save == null || !Reward.ForChallenge(level, done.ToArray())) { MpLog.I.Warn(LogCat.LEVEL, $"reward: no reward for challenge {level} (save {(save == null ? "missing" : "ok")})"); return; }
+            var done = Completion.Ready && level >= 0 ? Completion.Copy(kind, level + 1) : null;
+            if (done == null || save == null || !Reward.ForChallenge(level, done)) { MpLog.I.Warn(LogCat.LEVEL, $"reward: no reward for challenge {level} (save {(save == null ? "missing" : "ok")})"); return; }
             MpLog.I.Info(LogCat.LEVEL, $"reward: challenge {level} (completed before: {done[level]}), coins {coins}, money {GameAPP.theMoneyCount}");
-            done[level] = true;
+            Completion.Mark(kind, level);
             GameAPP.theMoneyCount += coins;
             Saving = true;
             try { save.SavePlayerData(); }

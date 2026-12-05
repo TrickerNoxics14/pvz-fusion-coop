@@ -24,6 +24,11 @@ namespace FusionMP
         {
             var hash = typeof(FusionMPMod).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
                 .FirstOrDefault(a => a.Key == "GitHash")?.Value ?? "dev";
+            // How long each part of start-up takes (the game takes a while to open).
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var marks = new System.Text.StringBuilder();
+            long last = 0;
+            void Mark(string step) { marks.Append(step).Append(' ').Append(clock.ElapsedMilliseconds - last).Append(" ms, "); last = clock.ElapsedMilliseconds; }
             MainThread.Init();
             try { GameInfo.Init(); } catch (Exception ex) { MelonLogger.Error("FusionMP GameInfo init failed: " + ex); }
             // Test-copy isolation comes first and fails closed: any problem here ends the process before the game can touch a save.
@@ -39,6 +44,22 @@ namespace FusionMP
                 }
             }
             catch (Exception ex) { TestCopy.FailClosed("test mode init threw: " + ex); }
+            Mark("save isolation");
+            if (!testMode)
+                try
+                {
+                    // Before the game reads or writes it: 4.2 uses the same save folder as 4.0.
+                    var save = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "LanPiaoPiao", "PlantsVsZombiesRH");
+                    var failed = Core.Progress.SaveOnce.Copy(save, save + "-before-4.2");
+                    if (failed != null)
+                    {
+                        // Going on would let 4.2 write the only copy of the old save.
+                        MelonLogger.Error("FusionMP could not back up the save before 4.2: " + failed);
+                        MessageBoxW(IntPtr.Zero, "Your old save could not be backed up, so the game will close without touching it.\n\nClose any other PvZ window and start again.\n\n" + failed, "PvZ co-op 4.2", 0x30);
+                        Environment.Exit(1);
+                    }
+                }
+                catch (Exception ex) { MelonLogger.Warning("FusionMP save backup before 4.2: " + ex.Message); }
             try { Prefs.Init(); }
             catch (Exception ex) { MelonLogger.Error("FusionMP prefs init failed: " + ex); }
             try
@@ -48,14 +69,22 @@ namespace FusionMP
                 if (!Enum.TryParse<LogLevel>(Prefs.LogLevel, true, out var lvl)) lvl = LogLevel.Debug;
                 var dir = Path.Combine(GameInfo.GameDir, "UserData", "FusionMP", "logs");
                 var early = MpLog.I.SnapshotRing(); // entries logged before the log files existed (isolation setup)
+                int oldLogs = LogRetention.Clean(dir, DateTime.Now);   // before this run opens its own
                 MpLog.I.Configure(dir, name, lvl, () => DateTime.Now, Net.HostTimeProvider, Net.FrameProvider, Net.HostTickProvider);
                 _logReady = true;
                 MpLog.I.Info(LogCat.STATE, $"FusionMP 0.1.0 loaded (build {hash}) name=\"{name}\" logLevel={lvl} instance={MpLog.I.Instance}");
+                if (oldLogs > 0) MpLog.I.Info(LogCat.STATE, $"removed {oldLogs} old log file(s)");
                 WatchUnhandled();
                 foreach (var e in early) MpLog.I.Write(e.Cat, e.Level, "(early) " + e.Message);
+                try { CrashRecorder.Init(GameInfo.GameDir); } catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "crash recorder: " + ex.Message); }
+                try { FusionMP.Level.CatchUpApply.RecoverAtStart(); }
+                catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "catch-up recovery: " + ex); }
+                Mark("settings and log");
                 GameInfo.ComputeBuild();
+                Mark("file check");
                 Overlay.Init();
                 UiKit.Init();
+                Mark("screens");
                 // Test copies only, to find which side a freeze is on (level 31, 2026-12-03): save isolation and the bot stay,
                 // every multiplayer and probe hook is left out.
                 bool bare = testMode && Environment.GetEnvironmentVariable("FUSIONMP_BARE") == "1";
@@ -81,6 +110,13 @@ namespace FusionMP
                     try { FusionMP.Play.PlayProbe.Apply(HarmonyInstance); }
                     catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "play probe hooks threw: " + ex); }
                 }
+                Mark("game hooks");
+                MpLog.I.Info(LogCat.PERF, $"start-up: {marks}total {clock.ElapsedMilliseconds} ms");
+                if (testMode && Environment.GetEnvironmentVariable("FUSIONMP_TRIAL") == "1")
+                {
+                    Core.Level.LevelEligibility.Trial = true;
+                    MpLog.I.Warn(LogCat.LEVEL, "TRIAL test copy: every level is treated as shareable");
+                }
                 if (testMode)
                 {
                     MpLog.I.Info(LogCat.STATE, $"test copy {TestCopy.Id} window=[{string.Join(",", TestCopy.Window)}] mute={TestCopy.Mute}");
@@ -88,7 +124,7 @@ namespace FusionMP
                 }
             }
             catch (Exception ex) { MelonLogger.Error("FusionMP log init failed: " + ex); }
-            MelonLogger.Msg($"FusionMP 0.1.0 loaded (build {hash})");
+            MelonLogger.Msg($"FusionMP 0.1.0 loaded (build {hash}) in {clock.ElapsedMilliseconds} ms");
         }
 
         // Error entries write an incident file on their own, so logging these also keeps the last 30 s.
@@ -123,6 +159,9 @@ namespace FusionMP
         }
 
         // Il2Cpp type loads happen inside SaveIsolation.Apply's helpers; a failure to load them lands here and counts as isolation failure.
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int MessageBoxW(IntPtr window, string text, string caption, uint type);
+
         bool ApplyIsolation()
         {
             try { return SaveIsolation.Apply(HarmonyInstance); }
@@ -144,6 +183,7 @@ namespace FusionMP
         {
             if (!_logReady) return;
             try { MainThread.Pump(); } catch (Exception ex) { Err("Pump", ex); }
+            try { CrashRecorder.Frame(); } catch (Exception ex) { Err("CrashRecorder.Frame", ex); }
             try { Net.Tick(); } catch (Exception ex) { Err("Net.Tick", ex); }
             try { Perf.Frame(); } catch (Exception ex) { Err("Perf.Frame", ex); }
             try { FusionMP.Level.GameCalls.Frame(); } catch (Exception ex) { Err("GameCalls.Frame", ex); }
@@ -151,6 +191,7 @@ namespace FusionMP
             try { FusionMP.Play.HostPlay.Frame(); } catch (Exception ex) { Err("HostPlay.Frame", ex); }
             try { FusionMP.Level.JoinDriver.Frame(); } catch (Exception ex) { Err("JoinDriver.Frame", ex); }
             try { FusionMP.Level.LevelUi.Frame(); } catch (Exception ex) { Err("LevelUi.Frame", ex); }
+            try { FusionMP.Play.VoteUi.Frame(); } catch (Exception ex) { Err("VoteUi.Frame", ex); }
             try { FusionMP.Mirror.HostCapture.Frame(); } catch (Exception ex) { Err("HostCapture.Frame", ex); }
             try { FusionMP.Mirror.FriendMirror.Frame(); } catch (Exception ex) { Err("FriendMirror.Frame", ex); }
             try { FusionMP.Play.FriendPlay.Frame(); } catch (Exception ex) { Err("FriendPlay.Frame", ex); }
@@ -181,6 +222,7 @@ namespace FusionMP
             try { BotPipe.Stop(); } catch { }
             try { Net.Leave(); } catch (Exception ex) { Err("Net.Leave", ex); }
             try { MpLog.I.Flush(); } catch (Exception ex) { MelonLogger.Error("FusionMP flush failed: " + ex); }
+            try { CrashRecorder.CleanExit(); } catch { }
         }
 
         static readonly ErrorThrottle Throttle = new ErrorThrottle(Net.NowMs);

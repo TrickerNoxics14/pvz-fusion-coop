@@ -188,10 +188,60 @@ namespace FusionMP.TestMode
                     {
                         int n = 0;
                         foreach (var z in UnityEngine.Object.FindObjectsOfType<Il2Cpp.Zombie>())
-                            if (z != null && z.theStatus != Il2Cpp.ZombieStatus.Dying) { z.Die(); n++; }
+                            if (z != null && z.theStatus != Il2Cpp.ZombieStatus.Dying && !z.isMindControlled) { z.Die(); n++; }   // not your own side's
                         return (object?)new Dictionary<string, object?> { ["killed"] = n };
                     });
                 case "survival-menu": return OnMain(() => { Il2Cpp.UIMgr.EnterSurvivalEMenu(); return (object?)Status(); });
+                case "library":   // every card on the card screen that is not in the bank: what a player can see and click
+                    return OnMain(() =>
+                    {
+                        var bank = new HashSet<IntPtr>();
+                        var cards = Il2Cpp.InGameUI.Instance?.Cards;
+                        if (cards != null) for (int i = 0; i < cards.Count; i++) if (cards[i] != null) bank.Add(cards[i].Pointer);
+                        var list = new List<object?>();
+                        foreach (var c in UnityEngine.Resources.FindObjectsOfTypeAll<Il2Cpp.CardUI>())
+                        {
+                            if (c == null || bank.Contains(c.Pointer) || !c.gameObject.scene.IsValid()) continue;
+                            if (Int(args, "plant") is int want && (int)c.theSeedType != want) continue;
+                            list.Add(new Dictionary<string, object?> { ["type"] = (int)c.theSeedType, ["extra"] = c.isExtra, ["active"] = c.gameObject.activeInHierarchy,
+                                ["x"] = Math.Round(c.transform.position.x, 3), ["y"] = Math.Round(c.transform.position.y, 3), ["parent"] = c.transform.parent?.name, ["sibling"] = c.transform.GetSiblingIndex() });
+                        }
+                        return (object?)new Dictionary<string, object?> { ["cards"] = list };
+                    });
+                case "library-peek":
+                case "library-click":   // the click a player makes on a plant's library slot: the card on top there gets it
+                    return OnMain(() =>
+                    {
+                        int plant = Int(args, "plant") ?? throw new BotError("library-click needs plant");
+                        var bank = new HashSet<IntPtr>();
+                        var cards = Il2Cpp.InGameUI.Instance?.Cards;
+                        if (cards != null) for (int i = 0; i < cards.Count; i++) if (cards[i] != null) bank.Add(cards[i].Pointer);
+                        Il2Cpp.CardUI? top = null;
+                        foreach (var c in UnityEngine.Resources.FindObjectsOfTypeAll<Il2Cpp.CardUI>())
+                            if (c != null && !bank.Contains(c.Pointer) && c.gameObject.scene.IsValid() && c.gameObject.activeInHierarchy && (int)c.theSeedType == plant
+                                && (top == null || c.transform.GetSiblingIndex() > top.transform.GetSiblingIndex())) top = c;
+                        if (top == null) throw new BotError("no library card for " + plant);
+                        bool extra = top.isExtra;
+                        if (cmd == "library-peek") return (object?)new Dictionary<string, object?> { ["extra"] = extra };
+                        top.OnMouseDown();
+                        return (object?)new Dictionary<string, object?> { ["extra"] = extra };
+                    });
+                case "stall":   // test copies: holds the game's frames, as a freeze would
+                {
+                    int seconds = Int(args, "seconds") ?? 20;
+                    return OnMain(() => { System.Threading.Thread.Sleep(seconds * 1000); return (object?)new Dictionary<string, object?> { ["slept"] = seconds }; }, timeoutMs: (seconds + 10) * 1000);
+                }
+                case "steer": return OnMain(() => (object?)new Dictionary<string, object?> { ["sent"] = FusionMP.Play.FriendPlay.BotSteer(Int(args, "rows") ?? 0, Int(args, "columns") ?? 0) });
+                case "battle":
+                    return OnMain(() =>
+                    {
+                        var zs = UnityEngine.Object.FindObjectsOfType<Il2Cpp.Zombie>().Where(z => z != null && z.theHealth > 0).Select(z => new Dictionary<string, object?>
+                            { ["type"] = (int)z.theZombieType, ["row"] = z.theZombieRow, ["x"] = Math.Round(z.transform.position.x, 2), ["y"] = Math.Round(z.transform.position.y, 2), ["mine"] = z.isMindControlled }).ToList();
+                        var m = Il2Cpp.GameAPP.board != null ? Il2Cpp.ZombieBattleManager.Instance : null;
+                        var c = m != null ? m.controlledZombie : null;
+                        return (object?)new Dictionary<string, object?> { ["zombies"] = zs, ["box"] = m != null ? new[] { m.zombieBox.x, m.zombieBox.y } : null,
+                            ["controlled"] = c != null ? new Dictionary<string, object?> { ["type"] = (int)c.theZombieType, ["x"] = Math.Round(c.transform.position.x, 2), ["y"] = Math.Round(c.transform.position.y, 2) } : null };
+                    });
                 case "puzzle-menu": return OnMain(() => { Il2Cpp.UIMgr.EnterIZMenu(); return (object?)Status(); });
                 case "puzzle-click":
                 {
@@ -225,6 +275,7 @@ namespace FusionMP.TestMode
                     double wx = Dbl(args, "x") ?? throw new BotError("fake-click needs x"), wy = Dbl(args, "y") ?? throw new BotError("fake-click needs y");
                     return OnMain(() => (object?)FusionMP.Play.PlayProbe.Click((float)wx, (float)wy));
                 }
+                case "list-hover": return OnMain(() => { FusionMP.Level.PlayerListView.BotHover = Int(args, "row") ?? -1; return (object?)new Dictionary<string, object?> { ["row"] = FusionMP.Level.PlayerListView.BotHover }; });
                 case "play": return OnMain(() => (object?)FusionMP.Play.PlayStatus.Now());
                 case "cell":
                 {
@@ -346,6 +397,99 @@ namespace FusionMP.TestMode
                     return OnMain(() => (object?)BotLevel.Plant(type, row, col, free));
                 }
                 case "look-lawn": return OnMain(BotLevel.LookLawn);
+                case "progress": return OnMain(() => (object?)ProgressProbe.Read());
+                case "progress-set":
+                {
+                    int round = Int(args, "round") ?? 1, current = Int(args, "current") ?? throw new BotError("progress-set needs current");
+                    string done = Str(args, "done") ?? "";
+                    return OnMain(() => (object?)ProgressProbe.Set(round, current, done));
+                }
+                case "progress-save": return OnMain(() => (object?)ProgressProbe.Save());
+                case "progress-load": return OnMain(() => (object?)ProgressProbe.Load());
+                case "catchup":   // test copies: see or answer the question; fail / die = what goes wrong after the save
+                {
+                    int? answer = Int(args, "answer");
+                    bool fail = (Int(args, "fail") ?? 0) != 0, die = (Int(args, "die") ?? 0) != 0;
+                    return OnMain(() =>
+                    {
+                        FusionMP.Level.CatchUpApply.FailAfterSave = fail;
+                        FusionMP.Level.CatchUpApply.DieAfterSave = die;
+                        bool asking = FusionMP.Ui.LobbyScreen.Asking;
+                        if (answer != null) { if (!asking) throw new BotError("no question on screen"); FusionMP.Ui.LobbyScreen.AnswerAsk(answer != 0); }
+                        return (object?)new Dictionary<string, object?> { ["asking"] = asking, ["line"] = FusionMP.Ui.LobbyScreen.LastLine,
+                            ["standing"] = FusionMP.Level.CatchUpAsk.Standing(Net.Join?.HostProgress).ToString() };
+                    });
+                }
+                case "profile":   // test copies: use a profile folder of the test save
+                {
+                    string name = Str(args, "name") ?? "";
+                    if (name.Any(c => !char.IsLetterOrDigit(c))) throw new BotError("profile name: letters and digits only");
+                    return OnMain(() => { SaveIsolation.Profile = name.Length == 0 ? null : name;
+                        return (object?)new Dictionary<string, object?> { ["path"] = Il2Cpp.SaveInfo.GetDataPath() }; });
+                }
+                case "travel-pick":   // test copies: take the first modifier offered between Travel rounds
+                    return OnMain(() =>
+                    {
+                        var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelBuffMenu>();
+                        var option = menu != null ? UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelBuffOptionButton>() : null;
+                        bool close = (Int(args, "close") ?? 0) != 0;   // a Rush shop: leave it
+                        if (menu != null && close) menu.Quit();
+                        else if (menu != null && option != null) menu.SelectBuff(option);
+                        return (object?)new Dictionary<string, object?> { ["picked"] = menu != null && option != null, ["points"] = Il2Cpp.Board.Instance != null ? (int)Il2Cpp.Board.Instance.thePoints : -1 };
+                    });
+                case "travel-options":   // test copies: what each modifier card shows
+                    return OnMain(() =>
+                    {
+                        var list = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TravelBuffOptionButton>().Select(o => (object?)new Dictionary<string, object?>
+                        {
+                            ["x"] = o.transform.position.x, ["y"] = o.transform.position.y,
+                            ["texts"] = o.transform.parent != null ? o.GetComponentsInChildren<Il2CppTMPro.TMP_Text>(true).Select(t => t.text).ToArray() : new string[0],
+                            ["parent"] = o.transform.parent != null ? o.transform.parent.name : "", ["name"] = o.name,
+                        }).ToList();
+                        return (object?)new Dictionary<string, object?> { ["options"] = list };
+                    });
+                case "vote":   // test copies: a friend votes through its box's own path; the host through the card click
+                    return OnMain(() =>
+                    {
+                        int option = Int(args, "option") ?? 0;
+                        if (Net.Join != null) return (object?)new Dictionary<string, object?> { ["sent"] = FusionMP.Play.VoteUi.Choose(option), ["ballot"] = Net.Join.Ballot?.Options.Length ?? 0 };
+                        var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelBuffMenu>();
+                        var cards = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TravelBuffOptionButton>().OrderBy(c => c.transform.position.x).ToArray();
+                        if (menu != null && option < cards.Length) menu.SelectBuff(cards[option]);
+                        else if (menu != null) menu.GiveUpBuff();
+                        return (object?)new Dictionary<string, object?> { ["sent"] = menu != null };
+                    });
+                case "drop-card":   // test copies: a seed packet lying on the host's lawn, by the game's own call
+                {
+                    int type = Int(args, "type") ?? 0;
+                    double x = Dbl(args, "x") ?? 0, y = Dbl(args, "y") ?? 0;
+                    return OnMain(() => (object?)new Dictionary<string, object?> { ["made"] = Il2Cpp.Lawnf.SetDroppedCard(new UnityEngine.Vector2((float)x, (float)y), (Il2Cpp.PlantType)type, 0) != null });
+                }
+                case "shop":   // test copies: vote in the Rush shop; option -1 = close
+                    return OnMain(() =>
+                    {
+                        int option = Int(args, "option") ?? -1;
+                        if (Net.Join != null)
+                        {
+                            var open = Net.Join.Ballot;
+                            return (object?)new Dictionary<string, object?> { ["sent"] = open != null && FusionMP.Play.VoteUi.Choose(option < 0 ? open.Options.Length - 1 : option), ["options"] = open?.Options.Length ?? 0 };
+                        }
+                        var store = Il2Cpp.TravelStore.Instance;
+                        bool up = store != null && store.gameObject.activeInHierarchy;
+                        if (up && Int(args, "look") == null)
+                        {
+                            if (option < 0) store!.Exit();
+                            else
+                            {
+                                var slots = new List<Il2Cpp.TravelStoreWindow>();
+                                foreach (var list in new[] { store!.buyPlantWindows, store.buyBuffWindows })
+                                    for (int i = 0; list != null && i < list.Count; i++)
+                                        if (list[i] != null && list[i].set && list[i].gameObject.activeInHierarchy) slots.Add(list[i]);
+                                if (option < slots.Count) store.SelectBuff(slots[option]);
+                            }
+                        }
+                        return (object?)new Dictionary<string, object?> { ["open"] = up };
+                    });
                 case "mark":
                 {
                     string t = Str(args, "text") ?? "";

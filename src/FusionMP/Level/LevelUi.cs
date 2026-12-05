@@ -73,6 +73,7 @@ namespace FusionMP.Level
             }
             if (!JoinDriver.Frozen && _frozen != null) { if (_leave != null) { UiKit.Forget(_leave); _leave = null; } UnityEngine.Object.Destroy(_frozen); _frozen = null; }
             var state = CurrentState(out byte me, out Func<byte, string> name);
+            PlayerListFrame(state);
             bool picking = state != null && GameCalls.OnCardScreen() && (Net.Host?.Level != null && !Net.Host.LevelStarted || JoinDriver.InCardPick);
             if (!picking) { HideCardScreen(); if (!GameCalls.BoardAlive()) _broken = false; return; }
             if (_broken) return;
@@ -89,6 +90,21 @@ namespace FusionMP.Level
             string waiting = Net.Host != null ? (HostDriver.LastRefusal ?? state.Waiting) : state.Waiting;
             _waiting?.Set(waiting ?? "");
             if (Net.Join != null) StartLabel(JoinDriver.IsReady ? UserText.Cancel : UserText.Ready);
+        }
+
+        /// <summary>The in-level player list; the card screen has its own teammate rows.</summary>
+        static void PlayerListFrame(PickState? state)
+        {
+            try
+            {
+                var h = Net.Host; var j = Net.Join;
+                bool running = (h != null ? h.LevelStarted : j != null && j.Level.Phase == Core.Level.JoinPhase.Started)
+                    && GameCalls.BoardAlive() && !GameCalls.OnCardScreen();
+                var parent = running ? UiParent() : null;
+                if (parent == null) { PlayerListView.Hide(); return; }
+                PlayerListView.Frame(state, h?.Players ?? j!.Players, parent);
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "ui: player list: " + ex.Message); PlayerListView.Hide(); }
         }
 
         static PickState? CurrentState(out byte me, out Func<byte, string> name)
@@ -195,11 +211,14 @@ namespace FusionMP.Level
             Il2Cpp.CardUI? any = null;
             foreach (var c in UnityEngine.Object.FindObjectsOfType<Il2Cpp.CardUI>())
                 if (c != null && c.isExtra == extra) { any = c; if (!_dimmed.ContainsKey(c.Pointer)) break; }
+            // In a running level only this player's bank is there: any of its cards will do.
+            if (any == null) any = UnityEngine.Object.FindObjectOfType<Il2Cpp.CardUI>();
             if (any == null) return null;
             var g = UnityEngine.Object.Instantiate(any.gameObject, UiKit.Holder.transform);
             g.name = "Card" + plant + (extra ? "x" : "");
             g.SetActive(true);
             var card = g.GetComponent<Il2Cpp.CardUI>();
+            card.isExtra = extra;
             card.theSeedType = plant;
             card.thePlantType = (Il2Cpp.PlantType)plant;
             try { card.ChangeCardSprite(); }
@@ -222,7 +241,7 @@ namespace FusionMP.Level
             return g;
         }
 
-        static GameObject? SmallCard(int plant, bool extra, float w, float h)
+        internal static GameObject? SmallCard(int plant, bool extra, float w, float h)
         {
             Il2Cpp.CardUI? src = null;
             foreach (var c in UnityEngine.Object.FindObjectsOfType<Il2Cpp.CardUI>())
@@ -243,6 +262,43 @@ namespace FusionMP.Level
             return g;
         }
 
+        // Normal library cards set aside so the expensive copy under them can be clicked.
+        static readonly Dictionary<IntPtr, GameObject> _aside = new Dictionary<IntPtr, GameObject>();
+
+        /// <summary>The game stacks a plant's expensive copy under its normal card, and shows it only when the normal card
+        /// leaves for this player's own bank. A teammate's normal card never does here, so it is set aside while they hold
+        /// it (and the copy is free). Owner report 2026-12-04: a friend could not take the copy of the host's plant.</summary>
+        static void UncoverCopies(HashSet<(int, bool)> held, HashSet<IntPtr> inBank)
+        {
+            var keep = new HashSet<IntPtr>();
+            foreach (var c in UnityEngine.Resources.FindObjectsOfTypeAll<Il2Cpp.CardUI>())
+            {
+                if (c == null || c.isExtra || inBank.Contains(c.Pointer) || !c.gameObject.scene.IsValid()) continue;
+                int type = (int)c.theSeedType;
+                if (!held.Contains((type, false)) || held.Contains((type, true))) continue;
+                var slot = c.transform.parent;
+                if (slot == null) continue;
+                bool copy = false;
+                for (int i = 0; i < slot.childCount && !copy; i++)
+                {
+                    var other = slot.GetChild(i).GetComponent<Il2Cpp.CardUI>();
+                    copy = other != null && other.isExtra && (int)other.theSeedType == type && other.gameObject.activeSelf;
+                }
+                if (!copy) continue;   // no copy to show: the card stays, greyed
+                if (!c.gameObject.activeSelf && !_aside.ContainsKey(c.Pointer)) continue;   // hidden by the game itself
+                keep.Add(c.Pointer);
+                _aside[c.Pointer] = c.gameObject;
+                if (c.gameObject.activeSelf) c.gameObject.SetActive(false);
+            }
+            foreach (var k in _aside.Keys.Where(k => !keep.Contains(k)).ToList()) PutBack(k);
+        }
+
+        static void PutBack(IntPtr card)
+        {
+            if (_aside.TryGetValue(card, out var go)) { try { if (go != null) go.SetActive(true); } catch { } }
+            _aside.Remove(card);
+        }
+
         /// <summary>Teammates' plants are greyed in my library (the hooks already refuse them).</summary>
         static void DimLibrary(List<PlayerPicks> mates)
         {
@@ -250,6 +306,7 @@ namespace FusionMP.Level
             var bank = Il2Cpp.InGameUI.Instance?.Cards;
             var inBank = new HashSet<IntPtr>();
             if (bank != null) for (int i = 0; i < bank.Count; i++) if (bank[i] != null) inBank.Add(bank[i].Pointer);
+            UncoverCopies(held, inBank);
             var seen = new HashSet<IntPtr>();
             foreach (var c in UnityEngine.Object.FindObjectsOfType<Il2Cpp.CardUI>())
             {
@@ -267,6 +324,7 @@ namespace FusionMP.Level
 
         static void UndimAll()
         {
+            foreach (var k in _aside.Keys.ToList()) PutBack(k);
             foreach (var (img, was) in _dimmed.Values) { try { if (img != null) img.color = was; } catch { } }
             _dimmed.Clear();
         }
@@ -305,11 +363,11 @@ namespace FusionMP.Level
                 UiLabel lab;
                 if (playing)
                 {
-                    // Stage 3b: the friend's own seed bank is in use, so the strip moves right of the shovel and glove,
-                    // over the empty top-right corner (probe 3b a: the wide strip covered the friend's packets).
-                    At(_frozen, parent, 0.875f, 0.94f, 470, 124);
-                    lab = UiKit.Label(tpl, _frozen.transform, "Line", text, 0, 0, 280, 104, 28, TextAlignmentOptions.Center);
-                    At(lab.T.gameObject, _frozen.transform, 0.335f, 0.5f, 280, 104);
+                    // Stage 3b: the friend's own seed bank is in use. 4.2's tools fill the top row, so it is a small box in
+                    // the empty corner right of the wheelbarrow (owner 2026-12-06), text over the button.
+                    At(_frozen, parent, 0.943f, 0.928f, 214, 140);
+                    lab = UiKit.Label(tpl, _frozen.transform, "Line", text, 0, 0, 190, 64, 22, TextAlignmentOptions.Center);
+                    At(lab.T.gameObject, _frozen.transform, 0.5f, 0.69f, 190, 64);
                 }
                 else
                 {
@@ -319,14 +377,14 @@ namespace FusionMP.Level
                     lab = UiKit.Label(tpl, _frozen.transform, "Line", text, 0, 0, 780, 104, 40, TextAlignmentOptions.Center);
                     At(lab.T.gameObject, _frozen.transform, 0.385f, 0.5f, 780, 104);
                 }
-                UiKit.KeepInside(lab.T, 24, 2);
+                UiKit.KeepInside(lab.T, playing ? 14 : 24, 2);
                 _line = lab;
-                _leave = UiKit.Button(tpl, tpl.ButtonSmall, _frozen.transform, "Leave", UserText.Leave, 0, 0, playing ? 160 : 240, 84, playing ? 34 : 44, () =>
+                _leave = UiKit.Button(tpl, tpl.ButtonSmall, _frozen.transform, "Leave", UserText.Leave, 0, 0, playing ? 120 : 240, playing ? 56 : 84, playing ? 26 : 44, () =>
                 {
                     MpLog.I.Info(LogCat.LEVEL, "ui: Leave pressed on the frozen lawn");
                     Net.Leave();
                 });
-                At(_leave.Go, _frozen.transform, playing ? 0.80f : 0.86f, 0.5f, playing ? 160 : 240, 84);
+                At(_leave.Go, _frozen.transform, playing ? 0.5f : 0.86f, playing ? 0.27f : 0.5f, playing ? 120 : 240, playing ? 56 : 84);
                 if (_leave.Label != null) { _leave.Label.enableVertexGradient = false; _leave.Label.color = Color.white; try { _leave.Label.outlineWidth = 0.15f; _leave.Label.outlineColor = new Color32(20, 12, 4, 255); } catch { } }
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "ui: frozen strip failed: " + ex); }
@@ -407,6 +465,7 @@ namespace FusionMP.Level
         public static void HideAll()
         {
             try { HideCardScreen(); } catch { }
+            PlayerListView.Hide();
             if (_leave != null) { UiKit.Forget(_leave); _leave = null; }
             if (_frozen != null) { try { UnityEngine.Object.Destroy(_frozen); } catch { } _frozen = null; }
             _line = null; _playTextUntil = 0f;

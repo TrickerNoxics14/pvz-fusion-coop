@@ -26,6 +26,14 @@ namespace FusionMP.Core.Play
         bool Break(int row, int col);
         /// <summary>Takes this card off the lawn for a player. Its plant, or -1 when it is gone or the host holds it.</summary>
         int TakeDrop(uint id);
+        /// <summary>Zombies vs Zombies: moves the steered zombie one cell (rows, columns). False when there is none.</summary>
+        bool Steer(int rows, int columns);
+        /// <summary>Zombies vs Zombies: takes the form of this zombie. False when it is gone or not one that can be taken.</summary>
+        bool Select(uint id);
+        /// <summary>The Gods levels: presses the upgrade card at this place in the bank (shared sun).</summary>
+        Reason Upgrade(int card, int owner);
+        /// <summary>The wheelbarrow: carries this plant to a cell. Ok, Cooling, Busy, Occupied or Refused; nothing changed unless Ok.</summary>
+        Reason Wheel(uint id, int row, int col, int owner);
     }
 
     /// <summary>What the host does with one friend request (plan 3b): exactly one reply, nothing changed unless Ok.</summary>
@@ -79,6 +87,10 @@ namespace FusionMP.Core.Play
                     belt.Give((byte)playerId, q.EntityId, type);
                     return R(Reason.Ok);
                 }
+                case ActionKind.Steer:
+                    if (System.Math.Abs((int)q.Row) + System.Math.Abs((int)q.Col) != 1) return R(Reason.Refused);
+                    return R(board.Steer(q.Row, q.Col) ? Reason.Ok : Reason.Refused);
+                case ActionKind.Select: return R(board.Select(q.EntityId) ? Reason.Ok : Reason.Refused);
                 case ActionKind.Zombie:
                 {
                     int key = PacketBank.ZombieKey(q.PlantType);
@@ -95,6 +107,8 @@ namespace FusionMP.Core.Play
                 case ActionKind.Move:
                     if (q.Row < 0 || q.Col < 0) return R(Reason.Refused);
                     return R(board.Move(q.EntityId, q.Row, q.Col, playerId));
+                case ActionKind.Upgrade: return R(q.Col < 0 ? Reason.Refused : board.Upgrade(q.Col, playerId));
+                case ActionKind.Wheel: return R(q.Row < 0 || q.Col < 0 ? Reason.Refused : board.Wheel(q.EntityId, q.Row, q.Col, playerId));
                 default: return R(Reason.Unsupported);
             }
         }

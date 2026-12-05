@@ -21,7 +21,7 @@ import probe_win  # noqa: E402
 play, mir, lvl, base = clg.play, clg.mir, clg.lvl, clg.base
 COPIES = clg.COPIES
 say, check, until, Failure = base.say, base.check, base.until, base.Failure
-LEVELS = [102, 103, 115, 175, 176, 177]   # 122 has random rules (isSuperRandom, pvpScaryPot): solo
+LEVELS = [int(x) for x in os.environ.get("VASE_LEVELS", "102,103,115,175,176,177").split(",")]   # 122 has random rules (isSuperRandom, pvpScaryPot): solo
 
 
 class Vases(clg.Challenges):

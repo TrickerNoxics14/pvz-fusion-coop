@@ -38,6 +38,9 @@ namespace FusionMP.Core.Mirror
         /// <summary>Something the host's game showed (animator trigger or parameter, flash, particle, damage number).</summary>
         public void Visual(VisualEvent e) => _visuals.Add(e);
 
+        /// <summary>2048: removals of things already sent go before the spawns, so their cells are free.</summary>
+        public bool RemovalsFirst { get; set; }
+
         public void Spawn(EntitySpawn s) => _spawns.Add(s);
         public void Despawn(EntityDespawn d) => _despawns.Add(d);
         public void Board(BoardState b) => _board = b;
@@ -69,6 +72,12 @@ namespace FusionMP.Core.Mirror
         {
             if (_host.Level == null || !_host.LevelStarted) { Clear(); return; }
             uint seq = _host.LevelSeq;
+            if (RemovalsFirst)
+            {
+                bool Old(EntityDespawn d) => _spawns.All(s => s.Id != d.Id);
+                foreach (var d in _despawns.Where(Old)) _host.SendMirror(d with { LevelSeq = seq });
+                _despawns.RemoveAll(Old);
+            }
             foreach (var s in _spawns) _host.SendMirror(s with { LevelSeq = seq });
             if (_changeOrder.Count > 0)
                 foreach (var b in StateBatch.Split(seq, hostTick, _changeOrder.Select(id => _changes[id]).ToList())) _host.SendMirror(b);

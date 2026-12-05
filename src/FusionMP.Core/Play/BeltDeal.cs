@@ -10,6 +10,10 @@ namespace FusionMP.Core.Play
     /// everyone's cards together fill one belt. The host's own cards are here too (player 0). Main thread only.</summary>
     public sealed class BeltDeal
     {
+        /// <summary>Dropped packets are numbered from here, belt cards below it.</summary>
+        public const uint FirstDropId = 1_000_000;
+        public static bool IsDropped(uint id) => id >= FirstDropId;
+
         public const int Cap = 13;   // the game's belt (ConveyManager.CardUpdate)
 
         readonly List<byte> _order = new List<byte>();
@@ -39,10 +43,15 @@ namespace FusionMP.Core.Play
         }
 
         public IReadOnlyList<byte> Players => _order;
-        public int Total => _cards.Values.Sum(l => l.Count);
+        /// <summary>One belt for everyone (conveyor levels, owner 2026-12-05): every player sees every card and the first
+        /// to use one takes it. Vasebreaker keeps cards per player.</summary>
+        public bool Shared { get; init; }
+        readonly List<BeltCard> _pool = new List<BeltCard>();
+
+        public int Total => Shared ? _pool.Count : _cards.Values.Sum(l => l.Count);
 
         /// <summary>Whether another card may come; <paramref name="others"/> = cards on the belt outside the deal.</summary>
-        public bool CanAdd(int others) => _order.Count > 0 && Total + others < Cap;
+        public bool CanAdd(int others) => Shared || _order.Count > 0 && Total + others < Cap;
 
         /// <summary>A new player goes to the end of the turn order.</summary>
         public void Join(byte player)
@@ -54,6 +63,7 @@ namespace FusionMP.Core.Play
 
         public byte Deal(uint id, int type)
         {
+            if (Shared) { _pool.Add(new BeltCard(id, type)); return 0; }
             if (_turn >= _order.Count) _turn = 0;
             byte to = _order[_turn++];
             _cards[to].Add(new BeltCard(id, type));
@@ -80,7 +90,7 @@ namespace FusionMP.Core.Play
             return back;
         }
 
-        public IReadOnlyList<BeltCard> Of(byte player) => _cards.TryGetValue(player, out var l) ? l : (IReadOnlyList<BeltCard>)System.Array.Empty<BeltCard>();
+        public IReadOnlyList<BeltCard> Of(byte player) => Shared ? _pool : _cards.TryGetValue(player, out var l) ? l : (IReadOnlyList<BeltCard>)System.Array.Empty<BeltCard>();
 
         public bool TryGet(byte player, uint id, out int type)
         {
@@ -90,11 +100,12 @@ namespace FusionMP.Core.Play
             return false;
         }
 
-        public bool Use(byte player, uint id) => _cards.TryGetValue(player, out var l) && l.RemoveAll(c => c.Id == id) > 0;
+        public bool Use(byte player, uint id) => Shared ? _pool.RemoveAll(c => c.Id == id) > 0 : _cards.TryGetValue(player, out var l) && l.RemoveAll(c => c.Id == id) > 0;
 
         /// <summary>The card is gone from the game (the host used its own).</summary>
         public void Remove(uint id)
         {
+            _pool.RemoveAll(c => c.Id == id);
             foreach (var l in _cards.Values) l.RemoveAll(c => c.Id == id);
         }
 
@@ -124,6 +135,6 @@ namespace FusionMP.Core.Play
         }
 
         /// <summary>Cards of this plant held by everyone but <paramref name="except"/>.</summary>
-        public int CountOf(int type, byte except) => _cards.Where(kv => kv.Key != except).Sum(kv => kv.Value.Count(c => c.Type == type));
+        public int CountOf(int type, byte except) => Shared ? 0 : _cards.Where(kv => kv.Key != except).Sum(kv => kv.Value.Count(c => c.Type == type));
     }
 }

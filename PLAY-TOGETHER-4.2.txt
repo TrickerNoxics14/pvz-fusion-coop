@@ -1,0 +1,36 @@
+VERSION F (4.2)  Everyone playing together needs the same version. It does not play with E or with 4.0.5.2 (versions A to D).
+PvZ Fusion 4.2 (English) with FusionMP co-op and PvZ Fusion+ 1.5.1. Test build, 2026-12-06.
+
+YOUR SAVE
+4.2 uses the same save folder as your older PvZ Fusion. The first start copies your save to
+%USERPROFILE%\AppData\LocalLow\LanPiaoPiao\PlantsVsZombiesRH-before-4.2
+If you go back to the older version, close both games and put that copy back.
+Use FusionMP-Launcher-4.2.exe only with this 4.2 folder, and the older launcher only with the older game.
+
+SETUP (each player)
+1. Extract the whole zip to a short folder with English letters only, for example C:\Games\PvZ42.
+   Keep it apart from your older game folder.
+2. You need the .NET 6 Desktop Runtime (the older version needed .NET 6 too).
+3. Install Radmin VPN and join the same Radmin network.
+4. Start FusionMP-Launcher-4.2.exe and press Play. A black console window opens with the game: leave it open.
+   The first start can take a few minutes.
+5. If Windows Firewall asks, allow the game on private networks.
+
+HOST
+1. Main menu: click the "Multiplayer" sign. Enter your name, keep port 7777, add a password if you like, press Host.
+2. Give your friends the "Your Radmin IP" shown there.
+3. Wait until they are in the list, go Back and pick a level.
+
+FRIEND
+1. Main menu: "Multiplayer". Enter your name, the host's Radmin IP, port 7777, the password, press Join.
+2. Wait about 15 seconds for "Getting your game ready" to finish.
+
+NEW IN F
+- Friends can use the wheelbarrow: pick it and click a plant, then pick it again and click where it goes.
+
+NOT SHARED YET
+- Travel Rogue and Hover Garden are played alone.
+- Fusion+ is new in co-op: expect rough edges.
+
+IF SOMETHING GOES WRONG
+Send the newest files from Game Files\UserData\FusionMP\logs (from every player).

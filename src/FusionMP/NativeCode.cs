@@ -40,6 +40,20 @@ namespace FusionMP
             catch (Exception ex) { return "unreadable: " + ex.Message; }
         }
 
+        /// <summary>Where a forwarding stub goes (x64 `jmp rel32`, optionally after clearing a third argument with
+        /// `xor r8d,r8d`), else zero. 4.2: SnowZombie.DieEvent is one, byte for byte a static method's body.</summary>
+        public static IntPtr TailTarget(IntPtr code)
+        {
+            try
+            {
+                if (code == IntPtr.Zero) return IntPtr.Zero;
+                int at = Marshal.ReadByte(code, 0) == 0x45 && Marshal.ReadByte(code, 1) == 0x33 && Marshal.ReadByte(code, 2) == 0xC0 ? 3 : 0;
+                if (Marshal.ReadByte(code, at) != 0xE9) return IntPtr.Zero;
+                return code + at + 5 + Marshal.ReadInt32(code, at + 1);
+            }
+            catch { return IntPtr.Zero; }
+        }
+
         /// <summary>True when the native body is a bare return (x64 `ret` or `rep ret`): the method does nothing.</summary>
         public static bool IsEmpty(IntPtr code)
         {

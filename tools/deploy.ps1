@@ -5,7 +5,7 @@
 [CmdletBinding()]
 param(
     [string[]]$Copies = @('P1', 'P2', 'P3', 'P4'),
-    [string]$Root = 'C:\Games\PvZF_MP'
+    [string]$Root = $(if ($env:FUSIONMP_TEST_ROOT) { $env:FUSIONMP_TEST_ROOT } else { 'C:\Games\PvZF_MP' })
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot

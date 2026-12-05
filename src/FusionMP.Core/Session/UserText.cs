@@ -41,6 +41,10 @@ namespace FusionMP.Core.Session
             => n.Count == 0 ? "" : n.Count == 1 ? n[0] : string.Join(", ", System.Linq.Enumerable.Take(n, n.Count - 1)) + " and " + n[n.Count - 1];
 
         public static string SoloReason(string r) => "Multiplayer can't play this level yet (" + r + "), so the host plays it alone.";
+        /// <summary>LevelSolo's reason while the host chooses the cards everyone will share (The Gods levels).</summary>
+        public const string PickingWhy = "picking";
+        public static string SoloNotice(string host, string? why)
+            => why == PickingWhy ? host + " is choosing the plants. You join when the level starts." : HostPlayingSolo(host);
         public static string HostPlayingSolo(string host) => host + " is playing a level alone. You'll be back here when it ends.";
         public static string WaitingLoad(string names) => "Waiting for " + names + " to load.";
         public static string WaitingReady(string names) => "Waiting for " + names + " to be ready.";
@@ -52,10 +56,21 @@ namespace FusionMP.Core.Session
         // ---------------------------------------------------------------- playing together (stage 3b)
         public static string PlayingOn(string host) => "Playing on " + host + "'s lawn";
         public const string PlayNotYet = "Not yet in multiplayer.";
+        public const string WheelWhere = "Use the wheelbarrow again where it should go.";
+        public const string WheelRecharging = "The wheelbarrow is recharging.";
+        public const string HammerRecharging = "The hammer is recharging.";
         public const string PlayWaiting = "Waiting for the host...";
         public static string WaitingFor(string names) => "Waiting for " + names + "...";
         public static string HostPaused(string host) => host + " paused the game.";
         public const string ContinueWithout = "Continue without";
+
+        public static string CatchUpQuestion(string host, int theirs, int mine)
+            => $"{host} is further than you (level {theirs}, you are on level {mine}). Catch up changes your save (Adventure progress and its plants); a backup is made. Just borrow changes nothing.";
+        public const string CatchUpButton = "Catch up", BorrowButton = "Just borrow";
+        public const string Borrowing = "Borrowing the host's plants. Your save is unchanged.";
+        public const string CaughtUp = "Caught up. A backup of your old save was made.";
+        public const string CatchUpFailed = "Could not catch up; your save is unchanged. You are borrowing. Restart the game and join again to retry.";
+        public const string CatchUpRestart = "Could not catch up. Please close the game; your old save returns at the next start.";
         public const string HammerBusy = "The host is busy; try again.";
         public const string GloveRecharging = "The glove is still recharging.";
 

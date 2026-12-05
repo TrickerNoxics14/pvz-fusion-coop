@@ -14,7 +14,7 @@ namespace FusionMP.Core.Level
         {
             "isConvey", "isExchange", "disableSelectCard", "disableInInterlude", "isBoss", "isBoss2", "isScaryPot",
             "isIZ", "isBejeweled", "isBubbleGame", "isSeedRain", "isTowerDefence", "isShooting", "rogueShooting", "newShooting",
-            "isRogue", "isTreasure", "isSuperRandom", "isNormalRandom", "isElementRandom", "isDrawCards", "isUltimateSuperRandom", "isHappyRandom",
+            "isTreasure", "isSuperRandom", "isNormalRandom", "isElementRandom", "isDrawCards", "isUltimateSuperRandom", "isHappyRandom",
         };
 
         /// <summary>A hammer challenge level ("Whack a Zombie"): challenge type with the hammer tag and nothing else blocking
@@ -64,12 +64,30 @@ namespace FusionMP.Core.Level
             return true;
         }
 
-        /// <summary>A Survival level: a card pick before each round; day, night, roof and endless (travel stays solo).</summary>
+        /// <summary>The Gods challenges: each card is a plant's upgrade button, so the host picks them on the card screen
+        /// and every player then has the same ones (owner 2026-12-05).</summary>
+        public static bool HostPicks(int levelType, int number)
+            => levelType == 1 && number is 40 or 41 or 72 or 73 or 84 or 85 or 88 or 113 or 121 or 130 or 159 or 170;
+
+        /// <summary>Challenges shared because a two-copy run showed the same on both screens (2026-12-05), whatever their
+        /// rules: others with the same rules did not (151: treasure mounds in other places). NoPick: the level gives cards.</summary>
+        public static bool Proven(int levelType, int number, out bool noPick)
+        {
+            if (HostPicks(levelType, number)) { noPick = true; return true; }
+            noPick = number is 93 or 95 or 112 or 167 or 169;
+            return levelType == 1 && (noPick || number is 183 or 184);
+        }
+
+        /// <summary>Host alone (trial 2026-12-05): 37, 38 and 40 open a mode-choice box on every screen; the shop of 24
+        /// did not finish a round in the trial.</summary>
+        public static bool TravelStaysSolo(int levelType, int number) => levelType == 3 && (number == 37 || number == 38 || number == 40);
+
+        /// <summary>A Survival level: a card pick before each round; day, night, roof, endless and Travel.</summary>
         public static bool IsSurvival(LevelFlags f)
         {
             if (f.LevelType != 3 || !f.CanSelectCard || f.BoardTags == null) return false;
             foreach (var t in BlockingTags) if (!f.BoardTags.TryGetValue(t, out bool on) || on) return false;
-            foreach (var kv in f.BoardTags) if (kv.Value && kv.Key != "isNight" && kv.Key != "isRoof" && kv.Key != "isEndless") return false;
+            foreach (var kv in f.BoardTags) if (kv.Value && kv.Key != "isNight" && kv.Key != "isRoof" && kv.Key != "isEndless" && kv.Key != "isTravel" && kv.Key != "enableTravelPlant" && kv.Key != "randomTravel") return false;  
             return true;
         }
 
@@ -92,31 +110,79 @@ namespace FusionMP.Core.Level
             return true;
         }
 
+        /// <summary>Zombies vs Zombies: zombie cards on your side, and one zombie you steer and swap.</summary>
+        public static bool IsZombieBattle(LevelFlags f)
+        {
+            if (f.LevelType != 1 || f.BoardTags == null || !f.BoardTags.TryGetValue("zombieBattle", out bool on) || !on
+                || !f.BoardTags.TryGetValue("disableSelectCard", out bool noPick) || !noPick) return false;
+            foreach (var t in BlockingTags)
+                if (t != "disableSelectCard" && t != "disableInInterlude" && (!f.BoardTags.TryGetValue(t, out bool blocked) || blocked)) return false;
+            return true;
+        }
+
+        /// <summary>Chinese Chess: plants are pieces, moved with the glove; zombies attack after each move.</summary>
+        public static bool IsChess(LevelFlags f)
+        {
+            // Level 131 starts by itself without the disableSelectCard flag (run 2026-12-05).
+            if (f.LevelType != 1 || f.BoardTags == null || !f.BoardTags.TryGetValue("isChess", out bool on) || !on) return false;
+            foreach (var t in BlockingTags)
+                if (t != "disableSelectCard" && t != "disableInInterlude" && (!f.BoardTags.TryGetValue(t, out bool blocked) || blocked)) return false;
+            return true;
+        }
+
+        /// <summary>2048: one board; W A S D slide every plant and equal ones merge.</summary>
+        public static bool Is2048(LevelFlags f)
+        {
+            if (f.LevelType != 1 || f.BoardTags == null || !f.BoardTags.TryGetValue("is2048", out bool on) || !on) return false;
+            foreach (var t in BlockingTags)
+                if (t != "is2048" && t != "disableSelectCard" && t != "disableInInterlude" && (!f.BoardTags.TryGetValue(t, out bool blocked) || blocked)) return false;
+            return true;
+        }
+
         /// <summary>The level's cards are zombies.</summary>
-        public static bool ZombieCards(LevelFlags f) => IsIZombie(f) || IsPuzzle(f);
+        public static bool ZombieCards(LevelFlags f) => IsIZombie(f) || IsPuzzle(f) || IsZombieBattle(f);
+
+        /// <summary>Test copies trying out solo levels: every level is treated as shareable. Never set for players.</summary>
+        public static bool Trial;
 
         /// <summary>Played together without a card pick: the level gives its own cards.</summary>
-        public static bool NoCardPick(LevelFlags f) => IsHammer(f) || IsIZombie(f) || IsConveyor(f) || IsPuzzle(f) || IsVasebreaker(f);
+        public static bool NoCardPick(LevelFlags f) => IsHammer(f) || IsIZombie(f) || IsConveyor(f) || IsPuzzle(f) || IsVasebreaker(f) || IsZombieBattle(f) || IsChess(f) || Is2048(f) || Trial && !f.CanSelectCard;
 
         /// <summary>Rules that mirrored correctly in two copies (trial 2026-12-04). Any other true tag keeps the level solo.</summary>
         public static readonly string[] ChallengeRules =
         {
             "isNight", "isRoof", "isScaredyDream", "isColumn", "isMirror", "isIndestructible", "disableSummonZombie", "freeCamera",
             "isBigMap", "isLookStar", "fastZombie", "isHugeGravity", "lightShadow", "isFlagGame", "disableMower", "HorseBoss", "isSeedRain",
+            "isNormalRandom", "enableAllTravelPlant", "isRandomMix", "isRandomMix2",
         };
+
+        /// <summary>The gift box: a plant that turns into a random one.</summary>
+        public const int GiftPlant = 256;
+
+        /// <summary>Plant Gacha (challenges 15 and 17): the gift box is the level's only card.</summary>
+        public static bool IsPlantGacha(LevelFlags f)
+            => f.LevelType == 1 && f.BoardTags != null && f.BoardTags.TryGetValue("isNormalRandom", out bool on) && on;
+
+        /// <summary>Every player's own gift card, dealt like a level's own cards.</summary>
+        public static (byte Id, int Plant)[] GachaCards(System.Collections.Generic.IEnumerable<byte> players)
+            => System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(players, id => (id, GiftPlant)));
 
         /// <summary>A challenge with a card pick and zombie waves, plain or with one of the rules above.</summary>
         public static bool IsPlainChallenge(LevelFlags f)
         {
             if (f.LevelType != 1 || !f.CanSelectCard || f.HasLevelData || f.BoardTags == null) return false;
             foreach (var t in BlockingTags) if (!f.BoardTags.ContainsKey(t)) return false;
-            foreach (var kv in f.BoardTags) if (kv.Value && System.Array.IndexOf(ChallengeRules, kv.Key) < 0) return false;
+            bool On(string t) => f.BoardTags.TryGetValue(t, out bool v) && v;
+            bool mix = On("isRandomMix") || On("isRandomMix2");   // "super random" worked only as part of a random mix
+            foreach (var kv in f.BoardTags)
+                if (kv.Value && System.Array.IndexOf(ChallengeRules, kv.Key) < 0 && !(mix && kv.Key == "isSuperRandom")) return false;
             return true;
         }
 
         /// <summary>Null when the level can be played together; else a short reason for UserText.SoloReason.</summary>
         public static string? WhyNot(LevelFlags f)
         {
+            if (Trial) return null;
             if (NoCardPick(f)) return null;   // stages 3f, 3g: played together without a card pick
             if (IsPlainChallenge(f) || IsSurvival(f)) return null;
             if (f.LevelType != 0) return "not classic Adventure";

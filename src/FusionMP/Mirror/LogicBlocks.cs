@@ -9,8 +9,8 @@ namespace FusionMP.Mirror
 {
     /// <summary>
     /// Plan 3a Task 7: on a friend's game, nothing on the lawn runs its own logic; it only changes by the host's messages
-    /// (design 6.3, research m3-mirror.md section 3). Patched when a friend joins a session and removed when they leave,
-    /// so the host's game (and solo play) never carries hundreds of extra per-frame calls. The prefix lets everything run
+    /// (design 6.3, research m3-mirror.md section 3). Patched when a friend first joins, a few each frame (all at once
+    /// froze the game for 10 s), and kept until the game closes, so leaving and joining again cost nothing. The prefix lets everything run
     /// until <see cref="Blocking"/> is set, which the friend's mirror driver does only inside a started level.
     /// </summary>
     public static class LogicBlocks
@@ -18,7 +18,8 @@ namespace FusionMP.Mirror
         /// <summary>True only on a friend inside a started level (set by the mirror driver).</summary>
         public static volatile bool Blocking;
 
-        static readonly string[] PerFrame = { "Update", "FixedUpdate", "LateUpdate", "OnAnimatorMove",
+        // 4.2 moved plants, zombies and bullets from Update to Tick (driven by Board.Update).
+        static readonly string[] PerFrame = { "Tick", "TickInactive", "PlantUpdate", "Update", "FixedUpdate", "LateUpdate", "OnAnimatorMove",
             "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D", "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D" };
 
         // Animation events and timer starters named in the research (section 3): they act even with Update blocked.
@@ -37,11 +38,9 @@ namespace FusionMP.Mirror
         /// <summary>A real scan finds hundreds of methods; far fewer means the scan is broken, and a friend must not play with a live lawn.</summary>
         public const int MinTargets = 200;
 
-        /// <summary>Set when the session ends while a friend's level board still exists; the friend driver removes the blocks once it is gone.</summary>
-        static bool _removeDeferred;
-
         static readonly Type[] Bases = { typeof(Il2Cpp.Plant), typeof(Il2Cpp.Zombie), typeof(Il2Cpp.Bullet), typeof(Il2Cpp.Mower),
-            typeof(Il2Cpp.CoinSun), typeof(Il2Cpp.CoinMoney), typeof(Il2Cpp.GridItem) };
+            typeof(Il2Cpp.CoinSun), typeof(Il2Cpp.CoinMoney), typeof(Il2Cpp.GridItem),
+            typeof(Il2Cpp.ZombieBattleManager), typeof(Il2Cpp.ChessManager), typeof(Il2Cpp.Game2048Manager) };   // its own keys and zombie must not run on a friend
 
         static readonly List<(MethodBase Method, MethodInfo Prefix)> _patched = new List<(MethodBase, MethodInfo)>();
         static HarmonyMethod? _prefix, _sharedPrefix, _noCreate, _noDie;
@@ -178,13 +177,52 @@ namespace FusionMP.Mirror
             Add(typeof(Il2Cpp.PrizeMgr), "Update");
             Add(typeof(Il2Cpp.PrizeMgr), "Click");
             Add(typeof(Il2Cpp.PrizeMgr), "Clicked");
+            // The end of the win animation (friends play the animation only): these change menus and levels.
+            Add(typeof(Il2Cpp.PrizeMgr), "GoBack");
+            Add(typeof(Il2Cpp.PrizeMgr), "RestartBoss2");
             return list;
         }
 
-        /// <summary>Patches every target. Returns null when all attached, else a short text of what failed (Join is refused).</summary>
-        public static string? Apply(HarmonyLib.Harmony h)
+        static IEnumerator<bool>? _work;
+        static string? _error;
+        static int _done, _total;
+
+        public static bool Working => _work != null;
+        public static int Percent => _total == 0 ? 0 : Math.Min(99, _done * 100 / _total);
+
+        /// <summary>Starts patching (nothing when already done or under way); <see cref="Step"/> does the work.</summary>
+        public static void Begin(HarmonyLib.Harmony h)
         {
-            if (Applied) return null;
+            if (Applied || Working) return;
+            _error = null; _done = _total = 0;
+            _work = Apply(h).GetEnumerator();
+        }
+
+        /// <summary>Patches for about this long. True once, when the work ends; <paramref name="error"/> is null when all
+        /// attached, else a short text of what failed. Main thread.</summary>
+        public static bool Step(int budgetMs, out string? error)
+        {
+            error = null;
+            if (_work == null) return false;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                while (_work.MoveNext())
+                    if (sw.ElapsedMilliseconds >= budgetMs) return false;
+            }
+            catch (Exception ex)
+            {
+                MpLog.I.Error(LogCat.ERROR, "friend logic blocks: " + ex);
+                _error = ex.Message;
+            }
+            _work.Dispose(); _work = null;
+            error = _error;
+            return true;
+        }
+
+        /// <summary>Every target in turn; yields after each so the game keeps drawing.</summary>
+        static IEnumerable<bool> Apply(HarmonyLib.Harmony h)
+        {
             Failed.Clear();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _prefix ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(Block), BindingFlags.Static | BindingFlags.NonPublic));
@@ -206,8 +244,12 @@ namespace FusionMP.Mirror
             var foldedNames = new List<string>();
             var keptForeign = new List<string>();
             var unblocked = new List<string>();
+            _total = targets.Count;
+            yield return true;
             foreach (var m in targets)
             {
+                _done++;
+                yield return true;
                 string name = m.DeclaringType?.Name + "." + m.Name;
                 try
                 {
@@ -222,6 +264,9 @@ namespace FusionMP.Mirror
                     bool shared = foreign.TryGetValue(a, out var sharers);
                     // A static method with this body would reach the detour with no object: Il2CppInterop would wrap
                     // whatever its first argument is. Not patched; logged as a lawn method a friend still runs.
+                    // A stub that only forwards to a method blocked anyway needs no detour of its own.
+                    if (shared && sharers!.Any(s => s.EndsWith("(static)")) && NativeCode.TailTarget(a) is var to && to != IntPtr.Zero
+                        && targets.Any(t => NativeCode.Address(t) == to)) { covered++; folded++; mine.Add(a); byAddr[a] = m; continue; }
                     if (shared && sharers!.Any(s => s.EndsWith("(static)"))) { unblocked.Add(name + " [code " + NativeCode.Hex(a) + "] <- " + sharers!.Count + " methods: " + string.Join("/", sharers!.Take(12))); mine.Add(a); byAddr[a] = m; continue; }
                     if (shared) { checkedType++; keptForeign.Add(name + " <- " + string.Join("/", sharers!)); }
                     var pre = shared ? _sharedPrefix : _prefix;
@@ -249,8 +294,11 @@ namespace FusionMP.Mirror
             }
             catch (Exception ex) { Failed.Add("Die/TakeDamage guards: " + ex.Message); }
             var guardAddrs = new HashSet<IntPtr>();
+            _total = targets.Count + guarded.Count;
             foreach (var (ct, cn, known) in guarded)
             {
+                _done++;
+                yield return true;
                 try
                 {
                     var cm = known ?? AccessTools.Method(ct, cn) ?? throw new MissingMethodException(ct.Name, cn);
@@ -277,31 +325,14 @@ namespace FusionMP.Mirror
                 MpLog.I.Error(LogCat.PATCH, $"friend logic blocks: {unblocked.Count} lawn methods cannot be blocked (body shared with a static method): " + string.Join("; ", unblocked));
                 Failed.Add($"{unblocked.Count} lawn method(s) share code with a static method and cannot be blocked");
             }
-            if (Failed.Count == 0 && covered >= MinTargets) { _complete = true; return null; }
+            if (Failed.Count == 0 && covered >= MinTargets) { _complete = true; yield break; }
             if (covered < MinTargets) Failed.Add($"only {covered} lawn methods found (expected at least {MinTargets})");
             Remove(h);
-            return string.Join(", ", Failed.Take(5)) + (Failed.Count > 5 ? $" and {Failed.Count - 5} more" : "");
-        }
-
-        /// <summary>Session ended: remove now, or (a level board still standing) once the friend driver has torn it down.</summary>
-        public static void RemoveWhenSafe(HarmonyLib.Harmony h)
-        {
-            if (FusionMP.Level.GameCalls.BoardAlive() && (Blocking || FusionMP.Mirror.FriendMirror.On)) { _removeDeferred = true; _harmony = h; return; }
-            Remove(h);
-        }
-
-        static HarmonyLib.Harmony? _harmony;
-
-        public static void RemoveIfDeferred()
-        {
-            if (!_removeDeferred || _harmony == null) return;
-            _removeDeferred = false;
-            Remove(_harmony);
+            _error = string.Join(", ", Failed.Take(5)) + (Failed.Count > 5 ? $" and {Failed.Count - 5} more" : "");
         }
 
         public static void Remove(HarmonyLib.Harmony h)
         {
-            _removeDeferred = false;
             Blocking = false;
             _complete = false;
             if (_patched.Count == 0) return;

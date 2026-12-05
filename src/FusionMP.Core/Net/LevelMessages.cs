@@ -109,6 +109,9 @@ namespace FusionMP.Core.Net
         /// their own (owner 2026-12-04). Empty: each friend's own unlocked plants.</summary>
         public int[] Pool { get; init; } = Array.Empty<int>();
 
+        /// <summary>While friends bring their own plants: the host's unlocked plants, for a friend who is behind.</summary>
+        public int[] HostPlants { get; init; } = Array.Empty<int>();
+
         public void Write(BinaryWriter w)
         {
             w.Write(LevelSeq); w.Write(LevelType); w.Write(LevelNumber); w.Write(Seed); w.Write(MaxWave);
@@ -126,6 +129,7 @@ namespace FusionMP.Core.Net
             LWire.WCount(w, Forced.Length, LevelCaps.MaxForced, "forced"); foreach (var (id, p) in Forced) { w.Write(id); w.Write(p); }
             w.Write(Difficulty); w.Write(Round);
             LWire.Ints(w, Pool, LevelCaps.MaxUnlocked, "plant pool");
+            LWire.Ints(w, HostPlants, LevelCaps.MaxUnlocked, "host plants");
         }
 
         public static LevelEnter Read(BinaryReader r)
@@ -146,7 +150,7 @@ namespace FusionMP.Core.Net
             for (int i = 0; i < forced.Length; i++) forced[i] = (r.ReadByte(), r.ReadInt32());
             int difficulty = r.ReadInt32(), round = r.ReadInt32();
             return new LevelEnter(seq, type, num, seed, max, waves, types, total, shares, forced, difficulty, round)
-                { Pool = LWire.Ints(r, LevelCaps.MaxUnlocked, "plant pool") };
+                { Pool = LWire.Ints(r, LevelCaps.MaxUnlocked, "plant pool"), HostPlants = LWire.Ints(r, LevelCaps.MaxUnlocked, "host plants") };
         }
     }
 

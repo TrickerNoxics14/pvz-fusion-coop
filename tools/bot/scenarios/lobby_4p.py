@@ -35,7 +35,7 @@ OWNER_SAVE = os.path.join(TOOLS, "owner-save.ps1")
 COMBINE = os.path.join(TOOLS, "combine-shots.ps1")
 LOGMERGE = os.path.join(TOOLS, "logmerge", "logmerge.py")
 
-ROOT = r"C:\Games\PvZF_MP"
+ROOT = os.environ.get("FUSIONMP_TEST_ROOT", r"C:\Games\PvZF_MP")
 PIDS_FILE = os.path.join(ROOT, "pids.json")
 DIRTY_FLAG = os.path.join(ROOT, "registry-dirty.flag")
 

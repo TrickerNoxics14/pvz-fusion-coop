@@ -57,6 +57,10 @@ class Survival(clg.Challenges):
     def one(self, n):
         row = {"n": n, "rounds": []}
         before = files("P2")
+        for c, colour in (("P1", 7), ("P2", 4)):   # different colours, so the vote's dots can be told apart
+            self.call(c, "lobby-open")
+            self.call(c, "lobby-set", cursorColour=colour)
+            self.call(c, "lobby-close")
         self.call("P1", "enter-level", type=3, number=n, timeout_s=60)
         for r in range(1, (15 if self.to_win else self.rounds) + 1):
             info = self.pick_and_start(f"{n}-r{r}")
@@ -89,6 +93,45 @@ class Survival(clg.Challenges):
                     raise Failure(f"round {r} did not end ({self.level('P1').get('gameStatus')})")
                 self.soft("kill", lambda: self.call("P1", "kill-zombies"))
                 time.sleep(1.0)
+                if self.level("P1").get("gameStatus") == "InInterlude":
+                    time.sleep(2.0)
+                    self.shots(f"{n}-r{r}-cards")
+                    v = self.call("P2", "vote", option=1)
+                    if v.get("ballot"):
+                        time.sleep(1.5)
+                        self.shots(f"{n}-r{r}-voting")
+                        still = self.level("P1").get("gameStatus") == "InInterlude" and not self.level("P1").get("onCardScreen")
+                        check(still, "one vote of two: the card stays open")
+                        # Round 1: both want card 2. Later: a tie, the host's card wins.
+                        self.call("P1", "vote", option=1 if r == 1 else 0)
+                        time.sleep(1.0)
+                        self.shots(f"{n}-r{r}-both-voted")
+                        time.sleep(3.0)
+                        p = {"picked": True, "points": self.call("P1", "travel-pick").get("points")}
+                    else:
+                        p = {"picked": False}
+                    if self.call("P1", "shop", look=1).get("open"):   # the Rush shop: both vote to close
+                        time.sleep(1.5)
+                        self.shots(f"{n}-r{r}-shop")
+                        if r == 1:   # first buy item 4 together, then close
+                            say(f"      buy vote: friend {self.call('P2', 'shop', option=4)}")
+                            time.sleep(1.0)
+                            self.shots(f"{n}-r{r}-shop-dots")
+                            self.call("P1", "shop", option=4)
+                            time.sleep(4.0)
+                            self.shots(f"{n}-r{r}-shop-bought")
+                        say(f"      shop: friend {self.call('P2', 'shop')}")
+                        time.sleep(1.0)
+                        self.call("P1", "shop")
+                        time.sleep(4.0)
+                        say(f"      shop closed: {not self.call('P1', 'shop', look=1).get('open')}")
+                    if p.get("picked"):
+                        time.sleep(2.0)
+                        say(f"      modifier taken; points host {p['points']}, friend {self.call('P2', 'travel-pick').get('points')}")
+                        self.shots(f"{n}-r{r}-after-pick")
+                        if self.level("P1").get("gameStatus") == "InInterlude" and not self.level("P1").get("onCardScreen"):
+                            say(f"      closing the shop: {self.call('P1', 'travel-pick', close=1)}")
+                            time.sleep(2.0)
             self.call("P1", "timescale", value=1.0)
             if self.to_win and self.call("P1", "lawn").get("prizes"):
                 time.sleep(4)

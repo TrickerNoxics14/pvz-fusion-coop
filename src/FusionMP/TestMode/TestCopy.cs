@@ -126,7 +126,9 @@ namespace FusionMP.TestMode
             {
                 var h = FindMainWindow();
                 if (h == IntPtr.Zero) { MpLog.I.Warn(LogCat.STATE, "test window: game window not found yet"); return; }
-                bool ok = SetWindowPos(h, IntPtr.Zero, Window[0], Window[1], Window[2], Window[3], SWP_NOZORDER | SWP_NOACTIVATE);
+                // FUSIONMP_OFFSCREEN: out of sight, as the launcher left it (this placement used to bring it back).
+                int x = Environment.GetEnvironmentVariable("FUSIONMP_OFFSCREEN") != null ? -6000 : Window[0];
+                bool ok = SetWindowPos(h, IntPtr.Zero, x, Window[1], Window[2], Window[3], SWP_NOZORDER | SWP_NOACTIVATE);
                 GetWindowRect(h, out var r);
                 MpLog.I.Info(LogCat.STATE, $"test window {Id}: wanted [{Window[0]},{Window[1]},{Window[2]},{Window[3]}] SetWindowPos={ok} final rect x={r.L} y={r.T} w={r.R - r.L} h={r.B - r.T}");
             }

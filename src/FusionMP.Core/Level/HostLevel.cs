@@ -127,6 +127,9 @@ namespace FusionMP.Core.Level
         public IReadOnlyList<byte> Mirrored => _order.Where(id => !_late.Contains(id)).ToArray();
         public IReadOnlyList<byte> Late => _order.Where(_late.Contains).ToArray();
 
+        /// <summary>Plant Gacha: every player has a gift card of their own, so it is never split, stacked or "taken".</summary>
+        bool Gacha => Enter.LevelType == 1 && _forcedAll.Length > 0 && _forcedAll.All(x => x == LevelEligibility.GiftPlant);
+
         /// <summary>A new player: extra slots, as many as the smallest share anyone has; nobody else changes.</summary>
         public void AddLate(byte id)
         {
@@ -134,6 +137,7 @@ namespace FusionMP.Core.Level
             int share = _p.Count > 0 ? _p.Values.Min(x => x.Share) : 1;
             _order.Add(id);
             _p[id] = new P { Id = id, Share = Math.Max(1, share), Unlocked = new HashSet<int>() };
+            if (Gacha) _p[id].Forced = new List<int> { LevelEligibility.GiftPlant };
             _late.Add(id);
         }
 
@@ -146,6 +150,7 @@ namespace FusionMP.Core.Level
             var held = Held(_p.Values);
             var forced = s.Forced.Concat(s.Picks.Where(x => !x.IsExtra).Select(x => x.Plant)).Distinct().Where(x => !held.Contains((x, false))).ToList();
             _p[id] = new P { Id = id, Share = s.Share, Forced = forced, Picks = s.Picks.Where(x => x.IsExtra && !held.Contains((x.Plant, true))).ToArray(), Unlocked = new HashSet<int>() };
+            if (Gacha) _p[id].Forced = new List<int> { LevelEligibility.GiftPlant };
             _late.Add(id);
         }
 
@@ -184,7 +189,7 @@ namespace FusionMP.Core.Level
             foreach (var p in _p.Values)
             {
                 p.Share = shares[p.Id];
-                p.Forced = dealt[p.Id];
+                p.Forced = Gacha ? new List<int> { LevelEligibility.GiftPlant } : dealt[p.Id];
                 p.Picks = SlotSplit.Trim(p.Picks, p.Share, p.Forced.Count);
                 if (p.Id != 0) p.Ready = false;
             }

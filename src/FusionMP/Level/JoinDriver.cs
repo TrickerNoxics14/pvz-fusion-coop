@@ -93,6 +93,7 @@ namespace FusionMP.Level
         {
             if (Bypass) return true;
             if (!InCardPick) return J == null;   // in a session but not picking (frozen, loading): never start on our own
+            if (HostPicked(J?.Level.Enter)) return false;   // the host's cards: nothing to ready or cancel
             _ready = !_ready;
             MpLog.I.Info(LogCat.INPUT, "joiner: " + (_ready ? "ready" : "not ready"));
             SendBank(force: true);
@@ -103,9 +104,11 @@ namespace FusionMP.Level
         public static bool MayAddCard(int plant, bool extra)
         {
             if (!InCardPick) return true;
+            if (!Bypass && HostPicked(J?.Level.Enter)) return false;
             if (_ready) { MpLog.I.Info(LogCat.INPUT, $"joiner: card {plant} refused while ready"); return false; }
             if (Bypass) return true;   // the driver placing a dealt card
             var s = J?.Level.State;
+            if (!extra && s != null && s.Players.Any(p => p.Id == MyId && p.Forced.Contains(plant))) return true;
             bool taken = s != null && s.Players.Any(p => p.Id != MyId && (p.Picks.Any(x => x.Plant == plant && x.IsExtra == extra) || !extra && p.Forced.Contains(plant)));
             if (taken) MpLog.I.Info(LogCat.INPUT, $"joiner: card {plant} refused, a teammate holds it");
             return !taken;
@@ -114,7 +117,7 @@ namespace FusionMP.Level
         /// <summary>While ready a friend's cards are locked: no removing either (only the driver's own reconcile may).</summary>
         public static bool MayRemoveCard()
         {
-            if (Bypass || !InCardPick || !_ready) return true;
+            if (Bypass || !InCardPick || !_ready && !HostPicked(J?.Level.Enter)) return true;
             MpLog.I.Info(LogCat.INPUT, "joiner: card removal refused while ready");
             return false;
         }
@@ -123,6 +126,14 @@ namespace FusionMP.Level
         public static bool AllowLookLawn() => !(InCardPick && _ready) && !Frozen;
 
         // ---------------------------------------------------------------- frame
+
+        /// <summary>With friends bringing their own plants: a friend behind the host uses the host's (or both).</summary>
+        static int[] FriendPlants(int[] host)
+        {
+            var standing = CatchUpAsk.Standing(Net.Join?.HostProgress);
+            MpLog.I.Info(LogCat.LEVEL, $"joiner: standing {standing} (host sent {host.Length} plants)");
+            return Core.Progress.PlantChoice.Pool(standing, GameCalls.ReadUnlocked(), host);
+        }
 
         public static void Frame()
         {
@@ -153,6 +164,8 @@ namespace FusionMP.Level
             }
 
             var lv = j.Level;
+            // A level waits until this game is ready to mirror one (the patching right after the first join).
+            if (_s is S.Idle or S.Solo && lv.Enter != null && !FusionMP.Mirror.LogicBlocks.Applied) return;
             if (lv.Changes != _lastChanges)
             {
                 _lastChanges = lv.Changes;
@@ -169,12 +182,24 @@ namespace FusionMP.Level
                         j.SendLoaded(false, "load timed out", Array.Empty<int>());
                         BeginTeardown(UserText.LevelOver);
                     }
-                    else if (lv.Enter != null && lv.Enter.LevelType == 1 && GameCalls.BoardAlive() && Core.Level.LevelEligibility.IsVasebreaker(GameCalls.ReadFlags()))
+                    else if (HostPicked(lv.Enter))
                     {
-                        // Vasebreaker has no card pick; it passes through the card screen's status for a moment.
+                        if (GameCalls.OnCardScreen()) TakeHostCards(j, lv.Enter!);
+                    }
+                    else if (lv.Enter != null && lv.Enter.LevelType == 1 && GameCalls.BoardAlive() && (Core.Level.LevelEligibility.IsVasebreaker(GameCalls.ReadFlags()) || Core.Level.LevelEligibility.Is2048(GameCalls.ReadFlags())))
+                    {
+                        // Vasebreaker and 2048 have no cards at all; Vasebreaker passes through the card screen's status for a moment.
                         if (Il2Cpp.GameAPP.theGameStatus != Il2Cpp.GameStatus.InGame) break;
                         _s = S.AwaitStart;
-                        MpLog.I.Info(LogCat.LEVEL, "joiner: vase level; frozen, waiting for the host's start");
+                        MpLog.I.Info(LogCat.LEVEL, "joiner: level without cards; frozen, waiting for the host's start");
+                        j.SendLoaded(true, "", GameCalls.ReadUnlocked());
+                        j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+                    }
+                    else if (Core.Level.LevelEligibility.Trial && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame
+                        && !GameCalls.ReadFlags().CanSelectCard)
+                    {
+                        _s = S.AwaitStart;
+                        MpLog.I.Info(LogCat.LEVEL, "joiner: TRIAL level without a card pick; frozen, waiting for the host's start");
                         j.SendLoaded(true, "", GameCalls.ReadUnlocked());
                         j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
                     }
@@ -254,7 +279,7 @@ namespace FusionMP.Level
             {
                 if (_s != S.Idle) { BeginTeardown(null); return; }
                 _seq = lv.Seq; _s = S.Solo;
-                LobbyScreen.OpenWithMessage(UserText.HostPlayingSolo(HostName()));
+                LobbyScreen.OpenWithMessage(UserText.SoloNotice(HostName(), lv.SoloWhy));
                 return;
             }
             if (lv.Enter != null && lv.Seq != _seq)
@@ -283,7 +308,7 @@ namespace FusionMP.Level
                 TryStartNow();
                 return;
             }
-            if (lv.State != null && lv.Seq == _seq && InCardPick) Reconcile(lv.State);
+            if (lv.State != null && lv.Seq == _seq && InCardPick && !HostPicked(lv.Enter)) Reconcile(lv.State);
             // Stage 3h: in the running level the host's waiting line ("Waiting for Dave...") shows in the friend's strip.
             if (lv.State != null && lv.Seq == _seq && _s == S.Frozen && lv.State.Waiting != _waitingShown)
             {
@@ -314,7 +339,9 @@ namespace FusionMP.Level
             MpLog.I.Info(LogCat.LEVEL, $"joiner: following the host into {e.LevelType}-{e.LevelNumber} (level {e.LevelSeq})");
             try
             {
-                PlantPool.Set(e.Pool);   // before the level builds its card list
+                CatchUpAsk.LevelStarting();
+                PlantPool.Clear();       // so this game's own unlocks are read below
+                PlantPool.Set(e.Pool.Length > 0 ? e.Pool : FriendPlants(e.HostPlants));   // before the level builds its card list
                 Bypass = true;
                 GameCalls.EnterGame(e.LevelType, e.LevelNumber);
             }
@@ -357,9 +384,38 @@ namespace FusionMP.Level
             SendBank(force: true);
         }
 
+        static bool HostPicked(Core.Net.LevelEnter? e) => e != null && Core.Level.LevelEligibility.HostPicks(e.LevelType, e.LevelNumber);
+
+        static float _cardsTakenAt;
+
+        /// <summary>The Gods levels: this copy's card screen gets the host's cards, in the host's order, then starts.</summary>
+        static void TakeHostCards(JoinSession j, Core.Net.LevelEnter e)
+        {
+            var ib = Il2Cpp.InitBoard.Instance;
+            // As many slots as the host's, and only the host's cards: upgrades are matched by place in the bank.
+            if (e.Shares.Length > 0) GameCalls.ApplyShare(e.Shares[0].Share);
+            try
+            {
+                Bypass = true;
+                foreach (var p in GameCalls.ReadBank()) GameCalls.RemoveFromBank(p);
+            }
+            finally { Bypass = false; }
+            foreach (var (id, plant) in e.Forced)
+            {
+                if (GameCalls.ReadBank().Any(p => p.Plant == plant)) continue;
+                try { var c = ib?.PreSelect((Il2Cpp.PlantType)plant); MpLog.I.Info(LogCat.LEVEL, $"joiner: host card {plant} " + (c != null ? "placed" : "not available in my library")); }
+                catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, $"joiner: host card {plant} failed: " + ex.Message); }
+            }
+            _cardsTakenAt = Time.unscaledTime;
+            _s = S.Picking;
+            _ready = true;
+            j.SendLoaded(true, "", GameCalls.ReadUnlocked());
+            j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+        }
+
         static void SendBank(bool force)
         {
-            var j = J; if (j == null) return;
+            var j = J; if (j == null || HostPicked(j.Level.Enter)) return;
             var bank = GameCalls.ReadBank();
             var e = j.Level.Enter;
             var forced = e == null ? Array.Empty<int>() : e.Forced.Where(f => f.Id == MyId).Select(f => f.Plant).ToArray();
@@ -390,7 +446,7 @@ namespace FusionMP.Level
             {
                 Bypass = true;   // the friend's own ready lock does not stop the host's verdict
                 foreach (var p in GameCalls.ReadBank())
-                    if (others.Contains((p.Plant, p.IsExtra))) GameCalls.RemoveFromBank(p);
+                    if (others.Contains((p.Plant, p.IsExtra)) && !(me != null && !p.IsExtra && me.Forced.Contains(p.Plant))) GameCalls.RemoveFromBank(p);
                 // A dealt card can move to me when a player leaves the card pick: place it.
                 if (me != null)
                 {
@@ -409,6 +465,7 @@ namespace FusionMP.Level
 
         static void TryStartNow()
         {
+            if (HostPicked(J?.Level.Enter) && Time.unscaledTime - _cardsTakenAt < 1.5f) return;   // the cards are still flying to the bank
             if (!GameCalls.OnCardScreen())
             {
                 if (Time.unscaledTime - _startWaitLogged > 2f) { _startWaitLogged = Time.unscaledTime; MpLog.I.Info(LogCat.LEVEL, "joiner: start deferred: not on card screen (" + GameCalls.Brief() + ")"); }
@@ -447,6 +504,7 @@ namespace FusionMP.Level
         {
             FusionMP.Mirror.FriendMirror.End();
             _endMessage = message; _keepLevel = keepLevel;
+            FusionMP.Mirror.TrophyShow.Reset();
             GameHooks.JoinerTeardownPending = true;
             LevelUi.HideAll();
             _s = S.TearingDown;
@@ -478,7 +536,6 @@ namespace FusionMP.Level
             Seed = null; _ready = false;
             // The board is gone: the lawn classes may run again, and blocks left from a session that ended mid-level go.
             FusionMP.Mirror.FriendMirror.Release();
-            FusionMP.Mirror.LogicBlocks.RemoveIfDeferred();
             var j = J;
             if (_keepLevel && j != null && j.State == JoinState.InLobby && j.Level.Enter != null)
             {

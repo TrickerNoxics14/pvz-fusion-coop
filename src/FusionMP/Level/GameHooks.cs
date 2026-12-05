@@ -40,17 +40,23 @@ namespace FusionMP.Level
             List<Hook> hooks;
             try { hooks = List(); }
             catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "game hook list could not be built: " + ex); _failed.Add("(hook list)"); return; }
+            // All but UIMgr.EnterGame only write a log line: players skip them, so the game opens sooner.
+            if (!FusionMP.TestMode.TestCopy.Active || Environment.GetEnvironmentVariable("FUSIONMP_NOPROBE") == "1") hooks.RemoveAll(k => k.Name != "UIMgr.EnterGame");
             var post = new HarmonyMethod(typeof(GameHooks).GetMethod(nameof(Fire), BindingFlags.Static | BindingFlags.NonPublic));
             var postFrame = new HarmonyMethod(typeof(GameHooks).GetMethod(nameof(FireFrame), BindingFlags.Static | BindingFlags.NonPublic));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             foreach (var k in hooks)
             {
                 var m = Lookup(k.Type, k.Method, k.Args, k.Name);
                 if (m != null) lock (_fired) _names[m] = k.Name;
                 if (!Patches.TryPatch(h, m, k.Name + " (level probe)", null, k.PerFrame ? postFrame : post)) _optionalFailed.Add(k.Name);
             }
+            long probeMs = clock.ElapsedMilliseconds;
             ApplySaveBlocks(h);
+            long saveMs = clock.ElapsedMilliseconds - probeMs;
             try { ApplyBehaviour(h); }
             catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "level behaviour hooks threw: " + ex); _failed.Add("(behaviour hooks)"); }
+            MpLog.I.Info(LogCat.PERF, $"hook timing: log-only {probeMs} ms ({hooks.Count}), save blocks {saveMs} ms, behaviour {clock.ElapsedMilliseconds - probeMs - saveMs} ms");
             MpLog.I.Info(LogCat.PATCH, $"level hooks: required {_required.Count - _failed.Count}/{_required.Count} applied"
                 + (_failed.Count > 0 ? "; failed: " + string.Join(", ", _failed) : "")
                 + $"; probe {hooks.Count - _optionalFailed.Count}/{hooks.Count}" + (_optionalFailed.Count > 0 ? " (failed: " + string.Join(", ", _optionalFailed) + ")" : ""));
@@ -114,6 +120,7 @@ namespace FusionMP.Level
             GiftShare.Apply(h, name => _optionalFailed.Add(name));
             PlantPool.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name));
+            FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name));
         }
 
         static void Guard(string where, Action a)
@@ -220,11 +227,24 @@ namespace FusionMP.Level
             }
         }
 
+        /// <summary>A catch-up could not be undone: nothing is saved again until the game is closed.</summary>
+        public static bool AllSavesBlocked;
+
+        /// <summary>A save of this game's player data was refused and none has gone through since.</summary>
+        public static bool UnsavedChanges;
+
         static bool JoinerSaveBlock(MethodBase __originalMethod)
         {
             try
             {
-                if (!BlockJoinerSaves || RewardApply.Saving && __originalMethod.Name == "SavePlayerData") return true;
+                if (AllSavesBlocked) { MpLog.I.Warn(LogCat.LEVEL, $"save blocked after a failed catch-up: {__originalMethod.Name}"); return false; }
+                if (CatchUpApply.Saving && __originalMethod.Name == "SavePlayerData") return true;
+                if (!BlockJoinerSaves || RewardApply.Saving && __originalMethod.Name == "SavePlayerData")
+                {
+                    if (__originalMethod.Name == "SavePlayerData") UnsavedChanges = false;
+                    return true;
+                }
+                if (__originalMethod.Name == "SavePlayerData") UnsavedChanges = true;
                 int n = System.Threading.Interlocked.Increment(ref _saveBlocks);
                 MpLog.I.Warn(LogCat.LEVEL, $"joiner: blocked {__originalMethod.DeclaringType?.Name}.{__originalMethod.Name} (#{n}) {GameCalls.Brief()}\n  "
                     + string.Join(" | ", Environment.StackTrace.Split('\n').Skip(2).Take(8).Select(s => s.Trim())));

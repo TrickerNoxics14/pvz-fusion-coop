@@ -7,6 +7,7 @@ using System.Threading;
 using FusionMP.Core.Level;
 using FusionMP.Core.Logging;
 using FusionMP.Core.Net;
+using FusionMP.Core.Progress;
 using FusionMP.Core.Play;
 
 namespace FusionMP.Core.Session
@@ -207,6 +208,7 @@ namespace FusionMP.Core.Session
             foreach (var id in v.Without) SendTo(id, new LevelEnd(_level.Seq, LevelEndReason.StartedWithoutYou));
             var start = new LevelStart(_level.Seq, _level.State().Players);
             foreach (var id in _level.InLevel) if (id != 0) SendTo(id, start);
+            if (v.Without.Length > 0) SendPickState();   // the left-out player's share and forced cards were dealt again
             return v;
         }
 
@@ -244,6 +246,9 @@ namespace FusionMP.Core.Session
         }
 
         /// <summary>Friends' per-entity hashes after a mismatch, for the host mirror to diff (main thread).</summary>
+        /// <summary>Friends' votes on the modifier cards, for the game side to take.</summary>
+        public Queue<(byte Player, ModifierCast Cast)> Casts { get; } = new Queue<(byte, ModifierCast)>();
+
         public List<(byte Peer, SyncDetail Detail)> TakeSyncDetails()
         {
             var l = new List<(byte, SyncDetail)>(_syncDetails);
@@ -267,6 +272,7 @@ namespace FusionMP.Core.Session
 
         public void SendBelt(byte playerId, BeltState state) => SendMirrorTo(playerId, state);
         public void SendDrops(byte playerId, DropState state) => SendMirrorTo(playerId, state);
+        public void SendUpgrades(byte playerId, UpgradeState state) => SendMirrorTo(playerId, state);
 
         /// <summary>The host opened a gift box: the friends in the level now get the same garden plant.</summary>
         public void Gift(int plant)
@@ -517,6 +523,9 @@ namespace FusionMP.Core.Session
                 case Cursors cu:
                     OnCursor(p, cu);
                     break;
+                case ModifierCast mc:
+                    if (CurrentLevel(p, MsgType.ModifierCast, mc.LevelSeq) && _levelStarted && Casts.Count < 64) Casts.Enqueue((p.Id, mc));
+                    break;
                 case SyncDetail sd:
                     if (!CurrentLevel(p, MsgType.SyncDetail, sd.LevelSeq) || !_levelStarted) break;
                     if (_syncDetails.Count < 16) _syncDetails.Add((p.Id, sd));
@@ -556,9 +565,20 @@ namespace FusionMP.Core.Session
             _players = BuildPlayers();
             conn?.Authenticate(); // before Welcome: the joiner's next frames may arrive at once
             conn?.Send(new Welcome(SessionId, id, _players), HostTick);
+            if (_progress != null) conn?.Send(new HostProgress(_progress), HostTick);
             LogPlayers();
             Broadcast();
             if (_level != null && _levelStarted) JoinRunning(p);
+        }
+
+        AdvProgress? _progress;
+
+        /// <summary>The host's Adventure progress for friends (null: friends do not bring their own plants). Sent on change.</summary>
+        public void SetProgress(AdvProgress? p)
+        {
+            if (p == null ? _progress == null : _progress != null && p.Round == _progress.Round && p.Current == _progress.Current && p.Done.SequenceEqual(_progress.Done)) return;
+            _progress = p;
+            foreach (var peer in _peers.Values) if (peer.HelloDone) _server.Get(peer.ConnId)?.Send(new HostProgress(p), HostTick);
         }
 
         /// <summary>Into the started level: back with its cards when it was dropped from it, else new with extra slots.</summary>

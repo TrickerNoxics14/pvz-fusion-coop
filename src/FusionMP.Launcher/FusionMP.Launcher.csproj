@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RollForward>Major</RollForward>
+    <AssemblyName>FusionMP-Launcher-4.2</AssemblyName>
+    <RootNamespace>FusionMP.Launcher</RootNamespace>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\FusionMP.Core\Update\Updater.cs" LinkBase="Core" />
+    <Compile Include="..\FusionMP.Core\Launch\GameInstall.cs" LinkBase="Core" />
+    <Compile Include="..\FusionMP.Updater\PublicKey.cs" LinkBase="Core" />
+  </ItemGroup>
+  <!-- The updater plugin travels inside the launcher: build it first. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\FusionMP.Updater\bin\Release\net6.0\FusionMP.Updater.dll" LogicalName="FusionMP.Updater.dll" />
+  </ItemGroup>
+</Project>

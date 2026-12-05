@@ -1,5 +1,7 @@
 # FusionMP: co-op for PvZ Fusion
 
+> **This branch is the Fusion 4.2 version** (PvZ Fusion 4.2 English, MelonLoader 0.7.3, with PvZ Fusion+). It is newer and less tested, and does not play with the 4.0.5.2 version on `main`. See `PLAY-TOGETHER-4.2.txt`; build with `dotnet build -c Release src/FusionMP -p:GameDir=<your 4.2 game folder>`. Some of the status-effect, plant-level and wave-sound work follows ideas from spider12223's 4.2 mod. The text below describes the 4.0.5.2 version.
+
 An unofficial co-op multiplayer mod for **Plants vs. Zombies Fusion 4.0.5.2** (multi-language build by Blooms), for up to 6 players over Radmin VPN or a local network. The host runs the game; friends mirror it and send their actions to the host.
 
 **This repository holds only the mod's source code. It contains no game files, and none are provided here.** You need your own copy of the game with MelonLoader.

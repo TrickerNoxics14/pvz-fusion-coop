@@ -99,7 +99,8 @@ namespace FusionMP.Core.Tests
             + "0200" + "00" + "07" + "01" + "07"            // shares 0:7, 1:7
             + "0100" + "01" + "09000000"                    // forced: player 1 gets plant 9
             + "02000000" + "01000000"                       // difficulty 2, round 1
-            + "0000";                                       // no plant pool
+            + "0000"                                         // no plant pool
+            + "0000";                                       // no host plants
 
         static string Hex(IMessage m) => Convert.ToHexString(MessageCodec.ToPayload(m)).ToLowerInvariant();
 

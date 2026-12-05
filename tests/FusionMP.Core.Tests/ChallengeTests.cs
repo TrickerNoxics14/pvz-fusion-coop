@@ -25,7 +25,7 @@ namespace FusionMP.Core.Tests
         [Test]
         public static void Eligibility_PlainChallenge_AnyRuleTwistStaysSolo()
         {
-            foreach (var t in new[] { "isConvey", "isNormalRandom", "isChess" })
+            foreach (var t in new[] { "isConvey", "isDrawCards", "isBubbleGame" })
                 Check.True(!LevelEligibility.IsPlainChallenge(Challenge(t)) && LevelEligibility.WhyNot(Challenge(t)) != null, t);
             Check.True(!LevelEligibility.IsPlainChallenge(Challenge() with { HasLevelData = true }), "vases and other preset levels");
             Check.True(!LevelEligibility.IsPlainChallenge(Challenge() with { CanSelectCard = false }), "no card pick");
@@ -43,6 +43,17 @@ namespace FusionMP.Core.Tests
                 var f = Challenge(t);
                 Check.True(LevelEligibility.IsPlainChallenge(f) && LevelEligibility.WhyNot(f) == null, t);
             }
+        }
+
+        [Test]
+        public static void PlantGacha_EveryPlayerGetsItsOwnGiftCard()
+        {
+            // Levels 15 and 17: the only card is the gift box. Each player is dealt one of their own.
+            var f = Challenge("isNormalRandom");
+            Check.True(LevelEligibility.IsPlantGacha(f) && LevelEligibility.IsPlainChallenge(f) && LevelEligibility.WhyNot(f) == null, "shared");
+            Check.True(!LevelEligibility.IsPlantGacha(Challenge()) && !LevelEligibility.IsPlantGacha(f with { LevelType = 0 }), "only that rule, in a challenge");
+            var dealt = LevelEligibility.GachaCards(new byte[] { 0, 1, 2 });
+            Check.Equal("0:256,1:256,2:256", string.Join(",", dealt.Select(d => d.Id + ":" + d.Plant)));
         }
 
         [Test]

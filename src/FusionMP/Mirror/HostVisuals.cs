@@ -48,6 +48,10 @@ namespace FusionMP.Mirror
             Hook(typeof(Plant), "FlashOnce", null, nameof(PlantFlash));
             Hook(typeof(ParticleManager), "SetParticle", null, nameof(Particle));
             Hook(typeof(NumberPopManager), "SetPopUp", null, nameof(Pop));
+            // Status effects: a friend's lawn never ticks, so both the start and the end come from the host.
+            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Zombie), typeof(EffectType), typeof(float), typeof(float) }, nameof(ZombieEffect));
+            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Plant), typeof(EffectType), typeof(float), typeof(float) }, nameof(PlantEffect));
+            Hook(typeof(GameAPP), "PlaySound", new[] { typeof(int), typeof(float), typeof(float) }, nameof(Sound));
         }
 
         // The game sets some parameters every frame with the same value (first visuals pass: 653 103 events in one level):
@@ -57,6 +61,7 @@ namespace FusionMP.Mirror
 
         public static void Reset()
         {
+            _effects.Clear();
             if (_sent.Count > 0 || _same.Count > 0)
                 MpLog.I.Info(LogCat.STATE, "mirror visuals this level: sent " + string.Join(", ", _sent.Select(kv => kv.Key + " " + kv.Value))
                     + "; unchanged, not sent " + string.Join(", ", _same.Select(kv => kv.Key + " " + kv.Value)));
@@ -68,6 +73,7 @@ namespace FusionMP.Mirror
 
         public static void Forget(uint id)
         {
+            foreach (var key in _effects.Keys.Where(x => x.Id == id).ToList()) _effects.Remove(key);
             if (!_keysOf.Remove(id, out var keys)) return;
             foreach (var k in keys) _last.Remove(k);
         }
@@ -103,12 +109,60 @@ namespace FusionMP.Mirror
         static void IntI(Animator __instance, int id, int value) { if (HostCapture.On && Anim(__instance, out var e)) Send(VisualEvent.Int(e, id, value)); }
         static void Speed(Animator __instance, float value) { if (HostCapture.On && Anim(__instance, out var id)) Send(VisualEvent.AnimSpeed(id, value)); }
 
+        // A repeated hit only renews an effect: it is sent when it starts and when it is gone. An effect can end several
+        // ways (it runs out inside the entity's own Tick, not through RemoveBuff), so the host looks (CheckEffects).
+        static readonly Dictionary<(uint Id, int Type), (Entity Entity, float Duration, float Value)> _effects = new Dictionary<(uint, int), (Entity, float, float)>();
+
+        static void ZombieEffect(Zombie zombie, EffectType effectType, float duration, float value, bool __result)
+        { if (__result && zombie != null) Effect(zombie, effectType, duration, value); }
+        static void PlantEffect(Plant plant, EffectType effectType, float duration, float value, bool __result)
+        { if (__result && plant != null) Effect(plant, effectType, duration, value); }
+
+        static void Effect(Entity entity, EffectType type, float duration, float value)
+        {
+            if (!HostCapture.On || !HostCapture.TryId(entity.Pointer, out var id) || _effects.ContainsKey((id, (int)type))) return;
+            _effects[(id, (int)type)] = (entity, duration, value);
+            Send(VisualEvent.Buff(id, (int)type, true, duration, value));
+        }
+
+        static readonly List<(uint, int)> _ended = new List<(uint, int)>();
+
+        /// <summary>Host, with each state: effects the entity no longer has.</summary>
+        public static void CheckEffects()
+        {
+            if (_effects.Count == 0) return;
+            _ended.Clear();
+            foreach (var kv in _effects)
+            {
+                try { if (kv.Value.Entity == null || !kv.Value.Entity.HasBuff((EffectType)kv.Key.Type)) _ended.Add(kv.Key); }
+                catch (Exception) { _ended.Add(kv.Key); }
+            }
+            foreach (var key in _ended) { _effects.Remove(key); Send(VisualEvent.Buff(key.Item1, key.Item2, false, 0f, 0f)); }
+        }
+
+        /// <summary>Every effect on the lawn now, for a player who has just been sent the whole lawn.</summary>
+        public static List<VisualEvent> ActiveEffects()
+            => _effects.Select(kv => VisualEvent.Buff(kv.Key.Id, kv.Key.Type, true, kv.Value.Duration, kv.Value.Value)).ToList();
+
+        /// <summary>The wave sirens: only what the host's wave code plays (the huge and final wave sounds go with their
+        /// texts already, HostCapture).</summary>
+        static void Sound(int theSoundID)
+        {
+            if (HostCapture.On && HostCapture.InWaveCode && theSoundID != 32 && theSoundID != 33) Send(VisualEvent.Sound(theSoundID));
+        }
+
         static void ZombieHit(Zombie __instance) { if (HostCapture.On && __instance != null && HostCapture.TryId(__instance.Pointer, out var id)) Send(VisualEvent.ZombieFlash(id)); }
         static void PlantFlash(Plant __instance) { if (HostCapture.On && __instance != null && HostCapture.TryId(__instance.Pointer, out var id)) Send(VisualEvent.PlantFlash(id)); }
 
         static void Particle(ParticleType particleType, Vector2 position, int layerRow, bool lim, float scale)
         {
             if (HostCapture.On) Send(VisualEvent.Particle((int)particleType, position.x, position.y, layerRow, lim, scale));
+        }
+
+        // Smoke, dust and the like (150+ game classes use this maker, not ParticleManager).
+        static void Effect(int theParticleType, Vector3 position, int row, bool setLayer)
+        {
+            if (HostCapture.On) Send(VisualEvent.Effect(theParticleType, position.x, position.y, position.z, row, setLayer));
         }
 
         static void Pop(Vector2 position, string text, Color color, NumberPopManager.MoveType moveType)

@@ -5,6 +5,7 @@ using System.Threading;
 using FusionMP.Core.Level;
 using FusionMP.Core.Logging;
 using FusionMP.Core.Net;
+using FusionMP.Core.Progress;
 using FusionMP.Core.Play;
 
 namespace FusionMP.Core.Session
@@ -29,6 +30,7 @@ namespace FusionMP.Core.Session
         readonly JoinClient _client;
         readonly List<NetEvent> _evs = new List<NetEvent>();
         string _ip = ""; int _port;
+        long _beganMs;
         long _nextPingAt;
         volatile bool _pinging;
         volatile bool _disposed;
@@ -59,17 +61,29 @@ namespace FusionMP.Core.Session
         {
             _ip = ip; _port = port;
             State = JoinState.Connecting;
+            _beganMs = _nowMs();
             StatusText = $"Connecting to {ip}:{port}...";
             _log.SetPlayer(_name);
             _log.Write(LogCat.NET, LogLevel.Info, $"connecting to {ip}:{port} as \"{_name}\" (instance {_log.Instance})");
             _client.BeginConnect(ip, port, ConnectTimeout);
         }
 
+        /// <summary>The host's Adventure progress; null until sent, or while friends use the host's plants anyway.</summary>
+        public AdvProgress? HostProgress { get; private set; }
+
         /// <summary>The host's current level as this player sees it.</summary>
         public JoinLevel Level { get; } = new JoinLevel();
         /// <summary>Mirror messages of the running level, in arrival order, for the friend driver (main thread). Stale ones never get here.</summary>
         public Queue<IMessage> Mirror { get; } = new Queue<IMessage>();
         public const int MaxMirrorQueue = 50000;
+
+        /// <summary>The vote now open in the running level; null when none.</summary>
+        public ModifierBallot? Ballot { get; private set; }
+
+        public void SendCast(ModifierCast c)
+        {
+            if (State == JoinState.InLobby) _client.Conn?.Send(c, 0);
+        }
 
         public void SendSyncDetail(SyncDetail d)
         {
@@ -100,6 +114,7 @@ namespace FusionMP.Core.Session
         /// <summary>This friend's conveyor belt from the host, running level only.</summary>
         public Queue<BeltState> Belt { get; } = new Queue<BeltState>();
         public Queue<DropState> Drops { get; } = new Queue<DropState>();
+        public Queue<UpgradeState> Upgrades { get; } = new Queue<UpgradeState>();
 
         /// <summary>Sends a plant, shovel or collect request; only inside a started level (false otherwise, nothing sent).</summary>
         public bool Request(ActionRequest q)
@@ -178,6 +193,7 @@ namespace FusionMP.Core.Session
                 switch (e)
                 {
                     case Connected:
+                        _log.Write(LogCat.NET, LogLevel.Info, $"join timing: connected after {_nowMs() - _beganMs} ms");
                         if (State == JoinState.Connecting)
                             _client.Conn?.Send(new Hello(Protocol.Version, _buildHash, _files, _name, _password), 0);
                         break;
@@ -194,6 +210,8 @@ namespace FusionMP.Core.Session
             {
                 var conn = _client.Conn;
                 long now = _nowMs();
+                if (State == JoinState.Connecting && (now - _beganMs) / 1000 is var waited && waited >= 1)
+                    StatusText = $"Connecting to {_ip}:{_port}... {waited} s";
                 if (conn != null)
                 {
                     long limit = State == JoinState.Connecting ? ConnectingTimeoutMs : TimeoutMs;
@@ -267,6 +285,7 @@ namespace FusionMP.Core.Session
 
         void ClearRoster()
         {
+            Ballot = null;
             Players = Array.Empty<PlayerEntry>();
             MyId = NoId;
         }
@@ -289,6 +308,7 @@ namespace FusionMP.Core.Session
                     StartPinging();
                     _log.SetSession(w.SessionId);
                     _log.Write(LogCat.NET, LogLevel.Info, $"welcome: session {w.SessionId}, I am player {w.YourId} (instance {_log.Instance})");
+                    _log.Write(LogCat.NET, LogLevel.Info, $"join timing: in the lobby after {_nowMs() - _beganMs} ms");
                     break;
                 case Refuse rf:
                     _pinging = false;
@@ -305,12 +325,21 @@ namespace FusionMP.Core.Session
                     break;
                 case Pong pg:
                     break; // applied on the reader thread by OnFrameTap
+                case ModifierBallot mb2 when State == JoinState.InLobby:
+                    if (mb2.LevelSeq == Level.Seq) Ballot = mb2.Options.Length == 0 ? null : mb2;
+                    break;
+                case Net.HostProgress hp when State == JoinState.InLobby:
+                    HostProgress = hp.Progress;
+                    _log.Write(LogCat.LEVEL, LogLevel.Info, hp.Progress == null ? "host progress: none" : $"host progress: round {hp.Progress.Round}, level {hp.Progress.Current}");
+                    break;
                 case LevelEnter le when State == JoinState.InLobby:
+                    Ballot = null;
                     Level.OnEnter(le);
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {le.LevelSeq}: host entered type={le.LevelType} number={le.LevelNumber} seed={le.Seed} shares="
                         + string.Join(",", Array.ConvertAll(le.Shares, s => s.Id + ":" + s.Share)));
                     break;
                 case LevelSolo ls when State == JoinState.InLobby:
+                    Ballot = null;
                     Level.OnSolo(ls);
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {ls.LevelSeq}: host plays alone ({ls.Why})");
                     break;
@@ -344,6 +373,10 @@ namespace FusionMP.Core.Session
                     if (ds.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, ds.LevelSeq);
                     else PlayIn(Drops, ds, "drops");
                     break;
+                case UpgradeState us when State == JoinState.InLobby:
+                    if (us.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, us.LevelSeq);
+                    else PlayIn(Upgrades, us, "upgrades");
+                    break;
                 case LevelWon lw when State == JoinState.InLobby:
                     if (lw.LevelSeq == Level.Seq && Level.Phase == JoinPhase.Started) Won = lw;
                     else Stale(f.Type, lw.LevelSeq);
@@ -356,6 +389,7 @@ namespace FusionMP.Core.Session
                     if (cu.LevelSeq == Level.Seq && Level.Phase == JoinPhase.Started) { Cursors = cu; CursorsAtMs = _nowMs(); }
                     break;
                 case LevelEnd en when State == JoinState.InLobby:
+                    if (en.LevelSeq == Level.Seq) Ballot = null;
                     if (!Level.OnEnd(en)) Stale(f.Type, en.LevelSeq);
                     else _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {en.LevelSeq}: end ({en.Reason})");
                     break;

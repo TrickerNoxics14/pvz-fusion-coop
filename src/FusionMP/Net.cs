@@ -73,8 +73,8 @@ namespace FusionMP
             string? pre = Preflight(); if (pre != null) return pre;
             // A friend's lawn never runs its own logic (stage 3a mirror): blocks for the length of the session.
             var hm = FusionMP.Level.GameHooks.Harmony;
-            string? blocks = hm == null ? "no Harmony instance" : FusionMP.Mirror.LogicBlocks.Apply(hm);
-            if (blocks != null) return UserText.PatchesMissing(blocks);
+            if (hm == null) return UserText.PatchesMissing("no Harmony instance");
+            FusionMP.Mirror.LogicBlocks.Begin(hm);   // a few patches each frame (Tick), so joining does not freeze
             var j = new JoinSession(SessionName(), Prefs.JoinPassword, GameInfo.Build.Hash, GameInfo.Build.Files, NowMs, MpLog.I);
             _join = j;
             try { j.Begin(ip, Prefs.JoinPort); }
@@ -106,8 +106,6 @@ namespace FusionMP
             try { h?.Stop("host left"); } catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "host stop failed: " + ex); }
             try { j?.Dispose(); } catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "join dispose failed: " + ex); }
             try { h?.Dispose(); } catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "host dispose failed: " + ex); }
-            try { var hm = FusionMP.Level.GameHooks.Harmony; if (hm != null && FusionMP.Mirror.LogicBlocks.Applied) FusionMP.Mirror.LogicBlocks.RemoveWhenSafe(hm); }
-            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "removing the friend logic blocks failed: " + ex); }
             if (had) { MpLog.I.Flush(); MpLog.I.SetSession(""); }
             UpdateBackground();
         }
@@ -117,6 +115,11 @@ namespace FusionMP
         {
             MainThread.Assert("Net.Tick");
             System.Threading.Interlocked.Exchange(ref _frame, Time.frameCount);
+            if (FusionMP.Mirror.LogicBlocks.Step(30, out var failed) && failed != null && _join != null)
+            {
+                Leave();
+                FusionMP.Ui.LobbyScreen.OpenWithMessage(UserText.PatchesMissing(failed));
+            }
             _host?.Tick();
             _join?.Tick();
             UpdateBackground();

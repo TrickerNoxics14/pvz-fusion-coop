@@ -19,7 +19,7 @@ namespace FusionMP.Play
         public static BeltDeal? Deal { get; private set; }
 
         static readonly Dictionary<IntPtr, uint> _ids = new Dictionary<IntPtr, uint>();
-        static uint _next = 1, _seq;
+        static uint _next = BeltDeal.FirstDropId, _seq;
         static long _due;
 
         public static void Reset() { Deal = null; _ids.Clear(); _seq = 0; _due = 0; }

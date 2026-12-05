@@ -67,6 +67,53 @@ namespace FusionMP.Ui
         }
 
         public static bool IsOpen => _open;
+
+        // ---------------------------------------------------------------- catch up or just borrow (a friend behind the host)
+
+        static GameObject? _ask;
+        static UiButton? _askYes, _askNo;
+
+        static void AskFrame()
+        {
+            var j = Net.Join;
+            if (_ask != null)
+            {
+                // Gone with the session, the screen, or a level the host started: unanswered means borrow.
+                if (j == null || j.State != JoinState.InLobby || _root == null || j.Level.Phase != FusionMP.Core.Level.JoinPhase.None) CloseAsk();
+                return;
+            }
+            if (_root == null || j == null || j.Level.Phase != FusionMP.Core.Level.JoinPhase.None) return;
+            var text = FusionMP.Level.CatchUpAsk.Question();
+            var tpl = text == null ? null : UiKit.LoadTemplates();
+            if (text == null || tpl == null) return;
+            _ask = UiKit.Clone(tpl.Background, "CatchUpAsk");
+            for (int i = _ask.transform.childCount - 1; i >= 0; i--) UnityEngine.Object.DestroyImmediate(_ask.transform.GetChild(i).gameObject);
+            foreach (var t in _ask.GetComponentsInChildren<Il2CppTMPro.TMP_Text>(true)) UnityEngine.Object.DestroyImmediate(t);
+            UiKit.Place(_ask, _root.transform, 0, 0, 1100, 520);
+            _ask.transform.SetAsLastSibling();
+            var line = UiKit.Label(tpl, _ask.transform, "Question", text, 0, 90, 960, 280, 42, Il2CppTMPro.TextAlignmentOptions.Center);
+            UiKit.KeepInside(line.T, 24, 6);
+            _askYes = UiKit.Button(tpl, tpl.ButtonSmall, _ask.transform, "CatchUpButton", UserText.CatchUpButton, -250, -150, 380, 96, 38, () => AnswerAsk(true));
+            _askNo = UiKit.Button(tpl, tpl.ButtonSmall, _ask.transform, "BorrowButton", UserText.BorrowButton, 250, -150, 380, 96, 38, () => AnswerAsk(false));
+        }
+
+        internal static string? LastLine => _lastResult;
+        internal static bool Asking => _ask != null;
+
+        internal static void AnswerAsk(bool catchUp)
+        {
+            CloseAsk();
+            _lastResult = FusionMP.Level.CatchUpAsk.Answer(catchUp);
+        }
+
+        static void CloseAsk()
+        {
+            if (_ask != null) FusionMP.Level.CatchUpAsk.LevelStarting();   // closed unanswered (screen left, level start): borrow
+            if (_askYes != null) UiKit.Forget(_askYes);
+            if (_askNo != null) UiKit.Forget(_askNo);
+            _askYes = _askNo = null;
+            if (_ask != null) { UnityEngine.Object.Destroy(_ask); _ask = null; }
+        }
         public static bool IsFallback => _fallback;
 
         // ---------------------------------------------------------------- open / close
@@ -119,6 +166,7 @@ namespace FusionMP.Ui
         {
             foreach (var b in _buttons) UiKit.Forget(b);
             _buttons.Clear();
+            CloseAsk();
             if (_root != null) UnityEngine.Object.Destroy(_root);
             _root = null;
             _name = _hostPort = _hostPw = _joinIp = _joinPort = _joinPw = null;
@@ -286,6 +334,7 @@ namespace FusionMP.Ui
             if (_readyMark != null) { bool on = MyReady(); if (_readyMark.activeSelf != on) _readyMark.SetActive(on); }
             _ipText!.Set(_addresses.Text);
             _status!.Set(StatusText());
+            AskFrame();
 
             var rows = LobbyLogic.Rows(CurrentPlayers());
             for (int i = 0; i < Rows.Length; i++)
@@ -345,7 +394,9 @@ namespace FusionMP.Ui
         {
             var h = Net.Host; var j = Net.Join;
             string? prompt = _confirm;
-            return LobbyLogic.StatusLine(_lastResult, h == null ? j?.StatusText : null, prompt);
+            var line = LobbyLogic.StatusLine(_lastResult, h == null ? j?.StatusText : null, prompt);
+            if (j != null && FusionMP.Mirror.LogicBlocks.Working) line += $"\nGetting your game ready: {FusionMP.Mirror.LogicBlocks.Percent}%";
+            return line;
         }
 
         // ---------------------------------------------------------------- actions (shared by buttons, IMGUI and bot commands)

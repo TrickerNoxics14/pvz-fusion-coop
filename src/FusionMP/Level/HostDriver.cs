@@ -55,7 +55,7 @@ namespace FusionMP.Level
             GameCalls.SeedChecks.Clear(); _dealTried.Clear();
             FusionMP.Play.PuzzleLine.Reset();   // before the new level draws its own
             Drops = false;
-            _won = false; _moneyAtStart = Il2Cpp.GameAPP.theMoneyCount; _pending = true; _seed = GameCalls.NewSeed(); _type = type; _number = number;
+            _won = false; _moneyAtStart = Il2Cpp.GameAPP.theMoneyCount; _pending = true; _sawCardScreen = false; _noScreenSince = 0f; _seed = GameCalls.NewSeed(); _type = type; _number = number;
             _waves = Array.Empty<(int, int)[]>(); _types = Array.Empty<int>(); _maxWave = 0; _lastBank = ""; LastRefusal = null;
             MpLog.I.Info(LogCat.LEVEL, $"host: entering type={type} number={number} seed={_seed}");
         }
@@ -85,6 +85,8 @@ namespace FusionMP.Level
             var h = H;
             if (h?.Level == null || h.LevelStarted) return true;
             var s = h.Level.State();
+            // A card dealt to me is mine even when a teammate was dealt the same one (Plant Gacha).
+            if (!extra && s.Players.Any(p => p.Id == 0 && p.Forced.Contains(plant))) return true;
             bool taken = s.Players.Any(p => p.Id != 0 && (p.Picks.Any(x => x.Plant == plant && x.IsExtra == extra) || !extra && p.Forced.Contains(plant)));
             if (taken) MpLog.I.Info(LogCat.INPUT, $"host: card {plant} refused, a teammate holds it");
             return !taken;
@@ -113,7 +115,42 @@ namespace FusionMP.Level
             var h = H;
             if (h == null) { _pending = false; return; }
             MainThread.Assert("HostDriver.Frame");
+            // Friends who are behind compare themselves with this (catch up or borrow); only while friends bring their own plants.
+            if (UnityEngine.Time.unscaledTime >= _nextProgress)
+            {
+                _nextProgress = UnityEngine.Time.unscaledTime + 1f;
+                h.SetProgress(Prefs.FriendsOwnPlants ? GameCalls.ReadProgress() : null);
+            }
 
+            // Travel Survival opens the next round's card screen on the same board, with no EnterGame: a new round.
+            if (!_pending && h.Level != null && h.LevelStarted && _type == 3 && GameCalls.OnCardScreen()
+                && GameCalls.ReadFlags().BoardTags.TryGetValue("isTravel", out bool travel) && travel)
+            {
+                MpLog.I.Info(LogCat.LEVEL, $"host: next Travel round of {_type}-{_number}");
+                h.EndLevel(LevelEndReason.Finished);
+                OnEnterGame(_type, _number);
+                OnInitZombie();
+            }
+
+            if (_pending && LevelEligibility.HostPicks(_type, _number))
+            {
+                // The host picks alone; friends are called in once the level runs with the chosen cards.
+                if (GameCalls.OnCardScreen())
+                {
+                    if (!_sawCardScreen) h.BeginSolo(UserText.PickingWhy);   // friends are told why they wait
+                    _sawCardScreen = true;
+                }
+                else if (_sawCardScreen && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame && GameCalls.ReadBank().Length > 0)
+                    Begin(h, cardScreen: false);
+                else if (!_sawCardScreen && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame)
+                {
+                    // Running with no card screen (the status shows InGame for a moment before one): play alone, and say so.
+                    if (_noScreenSince == 0f) _noScreenSince = UnityEngine.Time.unscaledTime;
+                    else if (UnityEngine.Time.unscaledTime - _noScreenSince > 8f) { _pending = false; MpLog.I.Warn(LogCat.LEVEL, "host: no card screen on a host-picks level"); h.BeginSolo("no card pick"); }
+                }
+                else if (GameCalls.AtMenu()) { _pending = false; MpLog.I.Info(LogCat.LEVEL, "host: level load abandoned"); }
+                return;
+            }
             if (_pending)
             {
                 if (GameCalls.OnCardScreen()) Begin(h, cardScreen: true);
@@ -171,6 +208,11 @@ namespace FusionMP.Level
 
         /// <summary>Setting off (the default): friends pick from everything the host has unlocked. On: from their own.</summary>
         static int[] FriendPool() => Prefs.FriendsOwnPlants ? Array.Empty<int>() : GameCalls.ReadUnlocked();
+        static int[] HostPlants() => Prefs.FriendsOwnPlants ? GameCalls.ReadUnlocked() : Array.Empty<int>();
+        static float _nextProgress;
+
+        static bool _sawCardScreen;
+        static float _noScreenSince;
 
         static void Begin(HostSession h, bool cardScreen)
         {
@@ -178,10 +220,16 @@ namespace FusionMP.Level
             var flags = GameCalls.ReadFlags();
             bool noPick = LevelEligibility.NoCardPick(flags);
             string? why = cardScreen || noPick ? LevelEligibility.WhyNot(flags) : "no card pick";
+            if (LevelEligibility.TravelStaysSolo(_type, _number)) why = "isTravel";
+            // 4.2 modes whose lawn is not mirrored yet.
+            if (Il2Cpp.HoverGardenManager.IsLevel || Il2Cpp.TravelRogueManager.IsLevel) why = "new 4.2 mode";
+            if (LevelEligibility.Proven(_type, _number, out bool provenNoPick)) { why = null; noPick = provenNoPick; }
             NoPick = noPick && why == null;
             ZombieCards = NoPick && LevelEligibility.ZombieCards(flags);
             Belt = NoPick && LevelEligibility.IsConveyor(flags);
-            Drops = why == null && (LevelEligibility.IsVasebreaker(flags) || flags.BoardTags.TryGetValue("isSeedRain", out bool rain) && rain);
+            // Seed packets lying on the lawn are listed to friends on every shared level (owner 2026-12-05): not only
+            // Vasebreaker and seed rain drop them.
+            Drops = why == null;
             MpLog.I.Info(LogCat.LEVEL, $"host: level {_type}-{_number} flags tutor={flags.HasTutor} levelData={flags.HasLevelData} canSelect={flags.CanSelectCard}"
                 + " true tags: " + string.Join(",", flags.BoardTags.Where(kv => kv.Value).Select(kv => kv.Key)));
             if (why == null && Belt && !FusionMP.Play.HostBelt.HooksOk) why = "isConvey";   // the belt cannot be dealt: alone, as before
@@ -191,7 +239,8 @@ namespace FusionMP.Level
                 int slots = Math.Max(1, Math.Min(GameCalls.ReadTotalSlots(), LevelCaps.MaxSlots));
                 var w = _waves.Length <= LevelCaps.MaxWaves ? _waves : _waves.Take(LevelCaps.MaxWaves).ToArray();
                 h.BeginStartedLevel(seq => new LevelEnter(seq, _type, _number, _seed, _maxWave, w, _types.Take(LevelCaps.MaxZombieTypes).ToArray(), (byte)slots,
-                    new[] { ((byte)0, (byte)slots) }, Array.Empty<(byte, int)>(), GameCalls.Difficulty(), GameCalls.Round()) { Pool = FriendPool() });
+                    new[] { ((byte)0, (byte)slots) },
+                    LevelEligibility.HostPicks(_type, _number) ? GameCalls.ReadBank().Select(p => ((byte)0, p.Plant)).ToArray() : Array.Empty<(byte, int)>(), GameCalls.Difficulty(), GameCalls.Round()) { Pool = FriendPool(), HostPlants = HostPlants() });
                 return;
             }
 
@@ -200,6 +249,8 @@ namespace FusionMP.Level
             var shares = SlotSplit.Shares(total, order);
             // A challenge's own cards (e.g. 162) are in the host's bank already: they are dealt like New Game+ cards.
             var forced = _type == 1 ? GameCalls.ReadBank().Where(p => !p.IsExtra).Select(p => p.Plant).ToArray() : GameCalls.ReadForced();
+            bool gacha = LevelEligibility.IsPlantGacha(flags);
+            if (gacha) forced = new[] { LevelEligibility.GiftPlant };
             var (dealt, dropped) = SlotSplit.Deal(forced, order, shares);
             if (dropped.Count > 0) MpLog.I.Warn(LogCat.LEVEL, "host: forced cards with no room: " + string.Join(",", dropped));
             var forcedInOrder = new List<(byte, int)>();
@@ -207,15 +258,17 @@ namespace FusionMP.Level
                 foreach (var kv in dealt)
                     if (kv.Value.Contains(card) && !forcedInOrder.Contains((kv.Key, card))) { forcedInOrder.Add((kv.Key, card)); break; }
 
+            if (gacha) { forcedInOrder.Clear(); forcedInOrder.AddRange(LevelEligibility.GachaCards(order)); }
+
             var waves = _waves.Length <= LevelCaps.MaxWaves ? _waves : _waves.Take(LevelCaps.MaxWaves).ToArray();
             h.BeginLevel(seq => new LevelEnter(seq, _type, _number, _seed, _maxWave, waves, _types.Take(LevelCaps.MaxZombieTypes).ToArray(), (byte)total,
-                order.Select(id => (id, (byte)shares[id])).ToArray(), forcedInOrder.ToArray(), GameCalls.Difficulty(), GameCalls.Round()) { Pool = FriendPool() });
+                order.Select(id => (id, (byte)shares[id])).ToArray(), forcedInOrder.ToArray(), GameCalls.Difficulty(), GameCalls.Round()) { Pool = FriendPool(), HostPlants = HostPlants() });
 
             _hostShare = shares[0];
             GameCalls.ApplyShare(_hostShare);
             // The host's game put every forced card in its own bank; those dealt to others come out again.
             foreach (var (id, plant) in forcedInOrder)
-                if (id != 0 && !GameCalls.RemoveFromBank(new Pick(plant, false)))
+                if (!gacha && id != 0 && !GameCalls.RemoveFromBank(new Pick(plant, false)))
                     MpLog.I.Warn(LogCat.LEVEL, $"host: forced card {plant} is dealt to player {id} but could not be taken out of the host's bank");
         }
     }

@@ -100,16 +100,22 @@ namespace FusionMP.Mirror
         /// <summary>Wave texts the host has shown this level (for the bot).</summary>
         public static int WaveTexts => _hugeWaves + _finalWaves;
 
+        /// <summary>True while the host's Board.NewZombieUpdate runs.</summary>
+        public static bool InWaveCode { get; private set; }
+
         static void WavePre(Board __instance)
         {
             _childrenBefore = -1;
+            InWaveCode = false;
             if (!Running || __instance == null) return;
+            InWaveCode = true;
             try { _childrenBefore = __instance.transform.childCount; } catch { }
         }
 
         /// <summary>A board child added by this call whose name starts with a wave prefab's: the host just showed it.</summary>
         static void WavePost(Board __instance)
         {
+            InWaveCode = false;
             if (!Running || __instance == null || _childrenBefore < 0) return;
             try
             {
@@ -237,7 +243,7 @@ namespace FusionMP.Mirror
             switch (t.Obj)
             {
                 case Plant pl: type = (int)pl.thePlantType; row = (short)pl.thePlantRow; col = (short)pl.thePlantColumn; break;
-                case Zombie z: type = (int)z.theZombieType; row = (short)z.theZombieRow; break;
+                case Zombie z: type = (int)z.theZombieType; row = (short)z.theZombieRow; flags = (ushort)(z.isMindControlled ? 1 : 0); break;
                 case Bullet b: type = (int)b.theBulletType; row = (short)b.theBulletRow; flags = (ushort)b._moveWay; break;
                 case CoinSun s: type = s.theCoinType; break;
                 case Mower m: type = (int)m.theMowerType; row = (short)m.theMowerRow; break;
@@ -255,8 +261,8 @@ namespace FusionMP.Mirror
             int hp = 0, a1 = 0, a2 = 0, hash = 0; ushort st = 0; sbyte row = 0; float animT = 0;
             switch (obj)
             {
-                case Plant pl: hp = pl.thePlantHealth; st = (ushort)(int)pl.theStatus; row = (sbyte)pl.thePlantRow; break;
-                case Zombie z: hp = (int)Math.Clamp(z.theHealth, int.MinValue, int.MaxValue); a1 = z.theFirstArmorHealth; a2 = z.theSecondArmorHealth; st = (ushort)(int)z.theStatus; row = (sbyte)z.theZombieRow; break;
+                case Plant pl: hp = pl.thePlantHealth; a1 = pl.theLevel; a2 = pl.theShieldHealth; st = (ushort)(int)pl.theStatus; row = (sbyte)pl.thePlantRow; break;
+                case Zombie z: hp = (int)Math.Clamp(z.theHealth, int.MinValue, int.MaxValue); a1 = z.theFirstArmorHealth; a2 = z.theSecondArmorHealth; st = (ushort)((int)z.theStatus | (z.isMindControlled ? EntityState.MindStatus : 0)); row = (sbyte)z.theZombieRow; break;
                 case Bullet b: st = (ushort)(int)b.theStatus; row = (sbyte)b.theBulletRow; break;
                 case Mower m: row = (sbyte)m.theMowerRow; break;
             }
@@ -304,6 +310,21 @@ namespace FusionMP.Mirror
             return (byte)mask;
         }
 
+        static byte ChessMoves()
+        {
+            var chess = Board.Instance != null && Board.Instance.boardTag.isChess ? ChessManager.Instance : null;
+            return chess != null ? (byte)Math.Clamp(chess.restMoveTimes, 0, 255) : (byte)0;
+        }
+
+        static short ChessFog()
+        {
+            var chess = Board.Instance != null && Board.Instance.boardTag.isChess ? ChessManager.Instance : null;
+            var fog = chess != null ? chess.fog : null;
+            return fog != null && fog.activeInHierarchy
+                ? (short)Math.Clamp(Math.Round(fog.transform.localPosition.x * 100), short.MinValue + 1, short.MaxValue)
+                : BoardState.NoFog;
+        }
+
         static BoardState BoardNow(uint tick)
         {
             var b = Board.Instance;
@@ -325,7 +346,7 @@ namespace FusionMP.Mirror
             catch { }
             var status = GameAPP.theGameStatus;
             if (status == GameStatus.Pause || status == GameStatus.OpenOptions || status == GameStatus.Almanac) flags |= BoardFlags.HostPaused;
-            return new BoardState(_seq, tick, sun, wave, max, 0, flags, ts, b != null ? b.enermyCount : 0, _hugeWaves, _finalWaves) { Brains = Brains() };
+            return new BoardState(_seq, tick, sun, wave, max, 0, flags, ts, b != null ? b.enermyCount : 0, _hugeWaves, _finalWaves) { Brains = Brains(), Moves = ChessMoves(), FogX = ChessFog(), Points = Board.Instance != null ? (int)Board.Instance.thePoints : 0 };
         }
 
         // ---------------------------------------------------------------- per frame
@@ -343,6 +364,7 @@ namespace FusionMP.Mirror
             bool hashDue = now >= _nextHash;
             if (now >= _nextState || hashDue)
             {
+                HostVisuals.CheckEffects();
                 _nextState = now + StateEveryMs;
                 // Anything gone without passing a hooked Die (an override that skips the base): removed. Only a pooled
                 // bullet counts as gone when merely inactive; the pool's next SetBullet tracks it again as a new one.
@@ -355,6 +377,14 @@ namespace FusionMP.Mirror
                     if (c == null || ((t.Kind == EntityKind.Bullet || (t.Kind == EntityKind.Zombie && t.Dying)) && !c.gameObject.activeInHierarchy)) (gone ??= new List<uint>()).Add(t.Id);
                 }
                 if (gone != null) foreach (var id in gone) Forget(id, DespawnReason.Removed);
+                // 2048: a slide moves plants with no create call, so look for plants on a new cell.
+                if (Board.Instance != null && Board.Instance.boardTag.is2048)
+                {
+                    _mirror!.RemovalsFirst = true;
+                    foreach (var t in _live.Values.ToList())
+                        if (t.Row >= 0 && t.Obj.TryCast<Plant>() is Plant slid && (slid.thePlantRow != t.Row || slid.thePlantColumn != t.Col))
+                            Moved(t, slid);
+                }
                 var changes = new List<EntityState>();
                 foreach (var t in _live.Values)
                 {
@@ -371,7 +401,7 @@ namespace FusionMP.Mirror
                 var board = BoardNow(tick);
                 if (_lastBoard == null || board.Sun != _lastBoard.Sun || board.Wave != _lastBoard.Wave || board.MaxWave != _lastBoard.MaxWave
                     || board.Flags != _lastBoard.Flags || board.TimeScale != _lastBoard.TimeScale || board.Enemies != _lastBoard.Enemies
-                    || board.HugeWaves != _lastBoard.HugeWaves || board.FinalWaves != _lastBoard.FinalWaves)
+                    || board.Points != _lastBoard.Points || board.HugeWaves != _lastBoard.HugeWaves || board.FinalWaves != _lastBoard.FinalWaves)
                 { _mirror.Board(board); _lastBoard = board; }
                 _mirror.Flush(tick);
             }
@@ -392,6 +422,7 @@ namespace FusionMP.Mirror
                 _mirror.Flush(tick);
                 var snap = SnapshotNow(tick, rebase: false);
                 h.SendMirrorTo(late, snap);
+                foreach (var part in VisualBatch.Split(_seq, tick, HostVisuals.ActiveEffects())) h.SendMirrorTo(late, part);
                 MpLog.I.Info(LogCat.SPAWN, $"mirror: lawn sent to late player {late} ({snap.Spawns.Length} entities)");
             }
         }

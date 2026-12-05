@@ -58,6 +58,33 @@ namespace FusionMP.Core.Play
             return Open(new ActionRequest(seq, 0, ActionKind.Take, 0, false, 0, 0, id), nowMs);
         }
 
+        /// <summary>One step of the steered zombie; the next waits for the reply.</summary>
+        public ActionRequest? Steer(uint seq, int rows, int columns, long nowMs)
+        {
+            if (_open.Values.Any(e => e.Q.Kind == ActionKind.Steer)) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Steer, 0, false, (short)rows, (short)columns, 0), nowMs);
+        }
+
+        public ActionRequest? Select(uint seq, uint id, long nowMs)
+        {
+            if (_open.Values.Any(e => e.Q.Kind == ActionKind.Select)) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Select, 0, false, 0, 0, id), nowMs);
+        }
+
+        /// <summary>4.2's wheelbarrow: take this plant to a cell.</summary>
+        public ActionRequest? Wheel(uint seq, uint id, int row, int col, long nowMs)
+        {
+            foreach (var q in Open()) if (q.Kind == ActionKind.Wheel && q.EntityId == id) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Wheel, 0, false, (short)row, (short)col, id), nowMs);
+        }
+
+        /// <summary>The Gods levels: press the upgrade card at this place in the bank.</summary>
+        public ActionRequest? Upgrade(uint seq, int card, long nowMs)
+        {
+            foreach (var q in Open()) if (q.Kind == ActionKind.Upgrade && q.Col == card) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Upgrade, 0, false, 0, (short)card, 0), nowMs);
+        }
+
         ActionRequest? OnObject(uint seq, ActionKind k, uint id, long nowMs)
         {
             if (_open.Values.Any(e => e.Q.Kind == k && e.Q.EntityId == id)) return null;

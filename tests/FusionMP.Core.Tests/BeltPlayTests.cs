@@ -37,6 +37,10 @@ namespace FusionMP.Core.Tests
             public bool PlaceZombie(int row, int col, int type, int owner, int cost) => false;
             public bool Break(int row, int col) => false;
             public int TakeDrop(uint id) => -1;
+            public bool Steer(int rows, int columns) => false;
+            public bool Select(uint id) => false;
+            public Reason Wheel(uint id, int row, int col, int owner) => Reason.Unsupported;
+            public Reason Upgrade(int card, int owner) => Reason.Unsupported;
         }
 
         static readonly PacketBank NoPackets = PacketBank.Build(Array.Empty<Core.Level.Pick>(), Array.Empty<int>(), new HashSet<int>(), (_, _) => (0, 1f, 1));

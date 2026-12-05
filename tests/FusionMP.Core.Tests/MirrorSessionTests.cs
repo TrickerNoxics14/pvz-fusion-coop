@@ -69,6 +69,24 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void Mirror_RemovalsFirst_FreesCellsBeforeNewPlants()
+        {
+            // 2048: a slide puts a plant on a cell another plant is leaving. Something spawned and removed at once keeps the usual order.
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            uint seq = rig.Host.LevelSeq;
+            var m = new HostMirror(rig.Host, rig.HostLog) { RemovalsFirst = true };
+            m.Spawn(new EntitySpawn(seq, 2, EntityKind.Plant, 0, 1, 1, 1f, 1f, 0, 0));
+            m.Despawn(new EntityDespawn(seq, 1, DespawnReason.Removed));
+            m.Despawn(new EntityDespawn(seq, 2, DespawnReason.Removed));
+            m.Flush(100);
+            var got = new List<IMessage>();
+            rig.Pump(() => { got.AddRange(Drain(a)); return got.Count >= 3; }, "three mirror messages");
+            Check.True(got[0] is EntityDespawn { Id: 1 } && got[1] is EntitySpawn && got[2] is EntityDespawn { Id: 2 },
+                "old removal, spawn, same-flush removal: " + string.Join(",", got.Select(x => x.Type)));
+        }
+
+        [Test]
         public static void Mirror_NothingBeforeStart_NothingAfterEnd()
         {
             using var rig = new Rig();

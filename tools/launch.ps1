@@ -14,7 +14,7 @@
 param(
     [string[]]$Copies = @('P1', 'P2'),
     [switch]$Kill,
-    [string]$Root = 'C:\Games\PvZF_MP',
+    [string]$Root = $(if ($env:FUSIONMP_TEST_ROOT) { $env:FUSIONMP_TEST_ROOT } else { 'C:\Games\PvZF_MP' }),
     [string]$RegKey = 'HKCU\Software\LanPiaoPiao\PlantsVsZombiesRH',
     [string]$ProcessName = 'PlantsVsZombiesRH',
     # Refuse to start a copy when free commit (Win32_OperatingSystem.FreeVirtualMemory) is below this many GB.
@@ -184,11 +184,37 @@ function Show-Resources($problems, [switch]$Quiet) {
     return (Get-GateResult $freeGB $MinFreeGB $others ([bool]$AllowOthers) $foreign $problems)
 }
 
+# FUSIONMP_OFFSCREEN=1: test copies stay out of sight (owner 2026-12-05). Their windows are moved off every screen
+# without taking focus; they still draw, so the bot's screenshots work.
+function Move-Offscreen($proc) {
+    if (-not ('TestWin' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class TestWin {
+    delegate bool Each(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
+    public static int Away(int pid) {
+        int n = 0;
+        EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h)) { SetWindowPos(h, IntPtr.Zero, -6000, 100, 0, 0, 0x0001 | 0x0004 | 0x0010); n++; }
+            return true; }, IntPtr.Zero);
+        return n;
+    }
+}
+'@
+    }
+    [void][TestWin]::Away($proc.Id)
+}
+
 # Waits until the copy answers `status` with its save isolation applied. Throws when it exits, never answers,
 # or answers that it is not isolated.
 function Wait-BotPipe([string]$copy, $proc, [int]$seconds) {
     $end = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $end) {
+        if ($env:FUSIONMP_OFFSCREEN) { Move-Offscreen $proc }
         if ($proc.HasExited) { throw "$copy exited (code $($proc.ExitCode)) before its bot pipe answered" }
         $unsafe = $null
         $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', "FusionMP-$copy", [System.IO.Pipes.PipeDirection]::InOut)
@@ -205,7 +231,7 @@ function Wait-BotPipe([string]$copy, $proc, [int]$seconds) {
                 $reply = $line | ConvertFrom-Json
                 if ($reply.ok -eq $true) {
                     $iso = $reply.data.isolation
-                    if ($iso.applied -eq $true -and [int]$iso.alarms -eq 0) { return }
+                    if ($iso.applied -eq $true -and [int]$iso.alarms -eq 0) { if ($env:FUSIONMP_OFFSCREEN) { Move-Offscreen $proc }; return }
                     $unsafe = "$copy answered, but its save is NOT isolated (applied=$($iso.applied), owner-folder alarms=$($iso.alarms), dataPath=$($iso.dataPath))"
                 }
             }
@@ -321,8 +347,9 @@ foreach ($c in $copyList) {
     if ($bad.Count -gt 0) { foreach ($r in $bad) { Write-Host "Refusing to launch ${c}: $r" }; Write-Host 'Already launched copies are left running.'; exit 2 }
     $playerLog = Join-Path $dir 'player.log'
     for ($attempt = 1; ; $attempt++) {
-        $p = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru -ArgumentList @(
-            '-screen-fullscreen', '0', '-screen-width', '960', '-screen-height', '540', '-logFile', $playerLog)
+        $gameArgs = @('-screen-fullscreen', '0', '-screen-width', '960', '-screen-height', '540', '-logFile', $playerLog)
+        if ($env:FUSIONMP_OFFSCREEN) { $gameArgs += '--melonloader.hideconsole' }
+        $p = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru -ArgumentList $gameArgs
         try {
             $entries += [pscustomobject]@{ copy = $c; pid = $p.Id; start = $p.StartTime.ToFileTimeUtc() }
             Write-Pids $entries

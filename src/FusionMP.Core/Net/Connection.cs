@@ -146,8 +146,14 @@ namespace FusionMP.Core.Net
                 }
             }
             if (overflow) { Close("send queue overflow"); return; }
-            if (_log != null) Log(LogLevel.Debug, $"send conn={Id} type={type} seq={seq} size={size}");
+            if (_log != null) Log(FrameLevel(type), $"send conn={Id} type={type} seq={seq} size={size}");
         }
+
+        /// <summary>Messages that repeat many times a second are Trace: kept in the 30 s ring for incident files, not written
+        /// to the session log (they were 87% of it).</summary>
+        public static LogLevel FrameLevel(MsgType type) => type is MsgType.StateBatch or MsgType.EntitySpawn or MsgType.EntityDespawn
+            or MsgType.BoardState or MsgType.VisualBatch or MsgType.Cursors or MsgType.PacketState or MsgType.BeltState
+            or MsgType.DropState or MsgType.UpgradeState or MsgType.SyncCheck or MsgType.Ping or MsgType.Pong ? LogLevel.Trace : LogLevel.Debug;
 
         void WriteLoop()
         {
@@ -195,7 +201,7 @@ namespace FusionMP.Core.Net
                     while (reader.TryRead(out var f))
                     {
                         Interlocked.Exchange(ref _lastHeard, _nowMs());
-                        if (_log != null) Log(LogLevel.Debug, $"recv conn={Id} type={f.Type} seq={f.Seq} size={f.Payload.Length + FrameCodec.HeaderBytes}");
+                        if (_log != null) Log(FrameLevel(f.Type), $"recv conn={Id} type={f.Type} seq={f.Seq} size={f.Payload.Length + FrameCodec.HeaderBytes}");
                         if (_limits != null && !WithinLimits(f)) return;
                         if (_tap != null) { try { _tap(this, f); } catch (Exception ex) { Log(LogLevel.Warn, "frame tap failed: " + ex.Message); } }
                         PostEvent(new Received(Id, f));

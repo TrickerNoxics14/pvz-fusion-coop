@@ -45,6 +45,30 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void HostLevel_Gacha_EveryoneKeepsExactlyOneGiftCard()
+        {
+            var order = new byte[] { 0, 1, 2 };
+            HostLevel Gacha()
+            {
+                var made = Make(order, forced: LevelEligibility.GachaCards(order));
+                return new HostLevel(1, made.Enter with { LevelType = 1 }, order, 0, Name);
+            }
+            string Dealt(HostLevel l, byte id) => string.Join(",", Of(l, id).Forced);
+
+            var left = Gacha(); left.RemovePlayer(2);
+            Check.Equal(("256", "256"), (Dealt(left, 0), Dealt(left, 1)));   // not stacked on anyone
+
+            var late = Gacha(); late.AddLate(3);
+            Check.Equal("256", Dealt(late, 3));
+            Check.True(late.EnterNow().Forced.Contains(((byte)3, 256)), "its card screen is told");
+
+            var back = Gacha();
+            var saved = back.Drop(1)!;
+            back.Restore(1, saved);
+            Check.Equal("256", Dealt(back, 1));
+        }
+
+        [Test]
         public static void Eligibility_HammerChallenge()
         {
             var tags = LevelEligibility.BlockingTags.ToDictionary(t => t, t => t == "disableInInterlude");
