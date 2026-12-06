@@ -492,6 +492,14 @@ namespace FusionMP.TestMode
                     {
                         int option = Int(args, "option") ?? 0;
                         if (Net.Join != null) return (object?)new Dictionary<string, object?> { ["sent"] = FusionMP.Play.VoteUi.Choose(option), ["ballot"] = Net.Join.Ballot?.Options.Length ?? 0 };
+                        var choice = UnityEngine.Object.FindObjectOfType<Il2Cpp.MultipleChoiceMenu>();   // the game's multiple-choice screen (Blessings and Curses)
+                        if (choice != null && choice.gameObject.activeInHierarchy)
+                        {
+                            var shown = Enumerable.Range(0, choice.windows.Count).Where(i => choice.windows[i] != null && choice.windows[i].gameObject.activeInHierarchy && choice.windows[i].title != null && !string.IsNullOrWhiteSpace(choice.windows[i].title.text))
+                                .OrderBy(i => choice.windows[i].transform.position.x).ToArray();
+                            if (option < shown.Length) choice.SelectWindow(shown[option]);
+                            return (object?)new Dictionary<string, object?> { ["sent"] = option < shown.Length, ["options"] = shown.Length };
+                        }
                         var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelBuffMenu>();
                         var cards = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TravelBuffOptionButton>().OrderBy(c => c.transform.position.x).ToArray();
                         if (menu != null && option < cards.Length) menu.SelectBuff(cards[option]);

@@ -76,6 +76,9 @@ namespace FusionMP.Core.Level
         /// <summary>Levels outside Travel that open the upgrade-card menu: everyone votes, as on Travel.</summary>
         public static bool CardVotes(int levelType, int number) => levelType == 1 && number == 181;
 
+        /// <summary>Blessings and Curses (119, 120): the difficulty menu is the game's multiple-choice screen; everyone votes.</summary>
+        public static bool ChoiceVotes(int levelType, int number) => levelType == 1 && number is 119 or 120;
+
         /// <summary>Scratch Off: one scratch card for everyone, bought and scratched by any player.</summary>
         public static bool ScratchCards(int levelType, int number) => levelType == 1 && number == 195;
 
@@ -85,7 +88,7 @@ namespace FusionMP.Core.Level
         {
             if (HostPicks(levelType, number) || SharedCards(levelType, number)) { noPick = true; return true; }
             noPick = number is 93 or 95 or 112 or 167 or 169 or 114 or 98 or 195;
-            return levelType == 1 && (noPick || number is 183 or 184 or 193);
+            return levelType == 1 && (noPick || number is 183 or 184 or 193 or 119 or 120);
         }
 
         /// <summary>Host alone (trial 2026-12-05): 37, 38 and 40 open a mode-choice box on every screen; the shop of 24

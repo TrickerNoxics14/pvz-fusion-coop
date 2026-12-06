@@ -10,6 +10,14 @@ namespace FusionMP.Core.Tests
     public static partial class SessionTests
     {
         [Test]
+        public static void BlessingsAndCurses_VotesOnItsDifficultyMenu()
+        {
+            Check.True(LevelEligibility.ChoiceVotes(1, 119) && LevelEligibility.ChoiceVotes(1, 120), "both levels");
+            Check.True(LevelEligibility.Proven(1, 119, out bool noPick119) && !noPick119 && LevelEligibility.Proven(1, 120, out _), "shared, with the usual card pick");
+            Check.True(!LevelEligibility.ChoiceVotes(1, 118) && !LevelEligibility.ChoiceVotes(3, 119), "no others");
+        }
+
+        [Test]
         public static void ScratchOff_IsShared_WithoutACardPick()
         {
             Check.True(LevelEligibility.Proven(1, 195, out bool noPick) && noPick, "shared, no pick");

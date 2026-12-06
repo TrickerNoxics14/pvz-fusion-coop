@@ -155,8 +155,102 @@ namespace FusionMP.Play
             finally { _applying = false; }
         }
 
+        // ---------------------------------------------------------------- the game's multiple-choice screen
+
+        static MultipleChoiceMenu? _choice;
+        static List<BaseWindow> _choiceWindows = new List<BaseWindow>();
+
+        /// <summary>The windows showing an option, left to right, and what each says (its title, then its text).</summary>
+        static List<(BaseWindow Window, string Text)> ChoiceOptions(MultipleChoiceMenu menu)
+        {
+            var list = new List<(BaseWindow, string)>();
+            var windows = menu.windows;
+            for (int i = 0; windows != null && i < windows.Count; i++)
+            {
+                var w = windows[i];
+                if (w == null || !w.gameObject.activeInHierarchy || w.title == null || string.IsNullOrWhiteSpace(w.title.text)) continue;
+                list.Add((w, Core.Logging.TextLimit.Utf8(w.title.text.Trim() + "\n" + (w.introduce != null ? (w.introduce.text ?? "").Trim() : ""), 400)));
+            }
+            return list.OrderBy(x => x.Item1.transform.position.x).ToList();
+        }
+
+        static void ChoiceFrame(Core.Session.HostSession h, MultipleChoiceMenu menu, byte[] present)
+        {
+            var shown = ChoiceOptions(menu);
+            if (shown.Count == 0 || shown.Count >= ModifierBallot.MaxOptions) return;
+            _choice = menu; _choiceWindows = shown.Select(x => x.Window).ToList();
+            var texts = shown.Select(x => x.Text).ToArray();
+            string key = "choice\n" + string.Join("\n", texts);
+            if (key != _key)
+            {
+                _key = key; _voteId++; _skipless = true;
+                _options = texts;
+                _vote = new ModifierVote(_options.Length, Net.NowMs());
+                MpLog.I.Info(LogCat.INPUT, $"choice vote {_voteId}: {texts.Length} options, {present.Length} voters");
+            }
+            while (h.Casts.Count > 0)
+            {
+                var (player, c) = h.Casts.Dequeue();
+                if (c.VoteId == _voteId && c.Option < _options.Length) { _vote!.Cast(player, c.Option); MpLog.I.Info(LogCat.INPUT, $"choice vote {_voteId}: player {player} chose option {c.Option}"); }
+            }
+            long now = Net.NowMs();
+            var counts = _vote!.Counts(present);
+            var ballot = new ModifierBallot(h.LevelSeq, _voteId, _options, counts, (byte)_vote.Waiting(present), (byte)_vote.SecondsLeft(now)) { Votes = _vote.Picks(present) };
+            ShowDots(menu, _choiceWindows.Select(w => w.gameObject).ToList(), null, ballot.Votes);
+            string state = $"{_voteId}:{string.Join(",", counts)}:{ballot.Waiting}:{ballot.Seconds}:{string.Join(",", present)}";
+            if (state != _sent) { _sent = state; h.SendMirror(ballot); }
+            ShowHostLine(counts, ballot.Waiting, ballot.Seconds);
+            var winner = _vote.Result(present, now, Dice);
+            if (winner == null) { _decideAt = 0; return; }
+            if (_decideAt == 0) { _decideAt = now + ShowMs; return; }
+            if (now < _decideAt) return;
+            _decideAt = 0;
+            MpLog.I.Info(LogCat.INPUT, $"choice vote {_voteId}: option {winner} wins ({string.Join(",", counts)})");
+            _done = _key;
+            var picked = _choiceWindows[winner.Value];
+            int index = -1;
+            for (int i = 0; menu.windows != null && i < menu.windows.Count; i++) if (menu.windows[i] != null && menu.windows[i].Pointer == picked.Pointer) index = i;
+            EndHost();
+            _applying = true;
+            try { if (index >= 0) menu.SelectWindow(index); }
+            finally { _applying = false; }
+        }
+
+        /// <summary>A friend never plays the game's multiple-choice screen: it closes here, the vote box is theirs. True when one was there.</summary>
+        public static bool DropChoiceMenu()
+        {
+            var menu = UnityEngine.Object.FindObjectOfType<MultipleChoiceMenu>();
+            if (menu == null || menu.poped || !menu.gameObject.activeInHierarchy) return false;
+            try
+            {
+
+                var ui = GameAPP.UIManager;
+                if (ui != null && InStack(ui, menu) == 2) ui.Pop();
+                else UnityEngine.Object.Destroy(menu.gameObject);
+                MpLog.I.Info(LogCat.LEVEL, "vote: the friend's own difficulty menu closed (the vote replaces it)");
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "vote: closing the friend's own menu: " + ex.Message); }
+            return true;
+        }
+
+        /// <summary>The host's click on a window of the vote is a vote.</summary>
+        static bool SelectWindowPre(MultipleChoiceMenu __instance, int index)
+        {
+            if (_vote == null || _applying || _choice == null || _choice.Pointer != __instance.Pointer) return true;
+            var windows = __instance.windows;
+            if (windows == null || index < 0 || index >= windows.Count || windows[index] == null) return true;
+            int i = _choiceWindows.FindIndex(w => w != null && w.Pointer == windows[index].Pointer);
+            if (i >= 0) { _vote.Cast(ModifierVote.HostId, i); MpLog.I.Info(LogCat.INPUT, $"choice vote: the host chose option {i}"); }
+            return false;
+        }
+
         public static void Apply(HarmonyLib.Harmony h, Action<string> failed)
         {
+            {
+                MethodBase? target = null;
+                try { target = AccessTools.Method(typeof(MultipleChoiceMenu), "SelectWindow"); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup MultipleChoiceMenu.SelectWindow (vote): " + ex.Message); }
+                if (!Patches.TryPatch(h, target, "MultipleChoiceMenu.SelectWindow (vote)", new HarmonyMethod(typeof(VoteUi).GetMethod(nameof(SelectWindowPre), BindingFlags.Static | BindingFlags.NonPublic)))) failed("MultipleChoiceMenu.SelectWindow (vote)");
+            }
             foreach (var (method, prefix) in new[] { ("SelectBuff", nameof(BuyPre)), ("Exit", nameof(ExitPre)) })
             {
                 string name = "TravelStore." + method + " (vote)";
@@ -221,6 +315,12 @@ namespace FusionMP.Play
             bool travel = h.Level != null && h.LevelStarted && Board.Instance != null
                 && (Board.Instance.boardTag.isTravel && GameAPP.theBoardType == LevelType.Survival
                     || h.Level.Enter is { } e && FusionMP.Core.Level.LevelEligibility.CardVotes(e.LevelType, e.LevelNumber));
+            if (h.Level != null && h.LevelStarted && Board.Instance != null && h.Level.Enter is { } ce && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(ce.LevelType, ce.LevelNumber))
+            {
+                var who = h.Players.Select(p => p.Id).Where(id => id == ModifierVote.HostId || h.MirrorsTo(id)).ToArray();
+                var choice = who.Length > 1 ? UnityEngine.Object.FindObjectOfType<MultipleChoiceMenu>() : null;
+                if (choice != null && !choice.poped && choice.gameObject.activeInHierarchy) { ChoiceFrame(h, choice, who); return; }
+            }
             // Voters: the host and the friends who are in the running level and can see the box.
             var present = travel ? h.Players.Select(p => p.Id).Where(id => id == ModifierVote.HostId || h.MirrorsTo(id)).ToArray() : Array.Empty<byte>();
             _menu = travel && present.Length > 1 ? UnityEngine.Object.FindObjectOfType<TravelBuffMenu>() : null;

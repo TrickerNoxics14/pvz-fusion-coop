@@ -240,7 +240,11 @@ namespace FusionMP.Level
                     break;
                 case S.Starting:
                     if (!GameCalls.BoardAlive()) { BoardLost(); break; }
-                    if (Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame)
+                    // Blessings and Curses opens its difficulty menu the moment the level starts, and that menu pauses the
+                    // game: the vote takes its place here, so the friend's own copy of it is dropped.
+                    bool choiceUp = Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.Pause && j.Level.Enter is { } en
+                        && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(en.LevelType, en.LevelNumber) && FusionMP.Play.VoteUi.DropChoiceMenu();
+                    if (choiceUp || Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame)
                     {
                         _s = S.Frozen;
                         MpLog.I.Info(LogCat.LEVEL, "joiner: level running; lawn frozen, mirroring the host");
