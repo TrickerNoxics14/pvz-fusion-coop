@@ -166,6 +166,11 @@ namespace FusionMP.TestMode
                     return OnMain(() =>
                     {
                         if (Str(args, "op") == "open") UnityEngine.Object.FindObjectOfType<Il2Cpp.MainMenu>()?.ToNewPvz();
+                        if (Str(args, "op") == "plant" && Il2CppNewPVZ.Board.Instance is { } nb && nb != null)   // the mode's own creation
+                        {
+                            var made = Il2CppNewPVZ.EntityManager.Instance?.CreatePlant(nb, (Il2CppNewPVZ.PlantType)(Int(args, "type") ?? 0), Int(args, "col") ?? 2, Int(args, "row") ?? 2);
+                            if (made == null) throw new BotError("the mode did not make the plant");
+                        }
                         return (object?)new Dictionary<string, object?> { ["last"] = FusionMP.Mirror.NewPvzWatch.Last };
                     });
                 case "menu-stack":   // test copies: the game's screens, top first, and the volume settings
@@ -333,7 +338,7 @@ namespace FusionMP.TestMode
                     return OnMain(() => (object?)new Dictionary<string, object?> { ["sent"] = FusionMP.Play.FriendPlay.BotMove((uint)id, row, col) });
                 }
                 case "continue-without": return OnMain(() => { var hs = Net.Host ?? throw new BotError("not hosting"); hs.ContinueWithout(); return (object?)new Dictionary<string, object?> { ["ok"] = true }; });
-                case "waiting": return OnMain(() => (object?)new Dictionary<string, object?> { ["for"] = Net.Host?.WaitingFor.ToArray() ?? Array.Empty<string>(), ["timeScale"] = UnityEngine.Time.timeScale, ["config"] = Il2Cpp.GameAPP.config is { } c ? $"music {c.gameMusicVolume:0.00} sound {c.gameSoundVolume:0.00} difficulty {c.difficulty} speed {c.gameSpeed:0.00}" : null });
+                case "waiting": return OnMain(() => (object?)new Dictionary<string, object?> { ["for"] = Net.Host?.WaitingFor.ToArray() ?? Array.Empty<string>(), ["timeScale"] = UnityEngine.Time.timeScale });
                 case "play-zombie":
                 {
                     int type = Int(args, "type") ?? throw new BotError("play-zombie needs type"), row = Int(args, "row") ?? throw new BotError("play-zombie needs row");
@@ -342,7 +347,7 @@ namespace FusionMP.TestMode
                 case "timescale":
                 {
                     double v = Dbl(args, "value") ?? throw new BotError("timescale needs value");
-                    return OnMain(() => { UnityEngine.Time.timeScale = (float)v; return (object?)new Dictionary<string, object?> { ["timeScale"] = UnityEngine.Time.timeScale, ["config"] = Il2Cpp.GameAPP.config is { } c ? $"music {c.gameMusicVolume:0.00} sound {c.gameSoundVolume:0.00} difficulty {c.difficulty} speed {c.gameSpeed:0.00}" : null }; });
+                    return OnMain(() => { UnityEngine.Time.timeScale = (float)v; return (object?)new Dictionary<string, object?> { ["timeScale"] = UnityEngine.Time.timeScale }; });
                 }
                 case "mixes-to":
                 {
@@ -361,7 +366,7 @@ namespace FusionMP.TestMode
                         var ui = Il2Cpp.InGameUI.Instance ?? throw new BotError("no level");
                         if (Net.Join != null) throw new BotError("pause is for the host");
                         ui.PauseGame();   // as the host's own menu button; again resumes
-                        return (object?)new Dictionary<string, object?> { ["status"] = Il2Cpp.GameAPP.theGameStatus.ToString(), ["timeScale"] = UnityEngine.Time.timeScale, ["config"] = Il2Cpp.GameAPP.config is { } c ? $"music {c.gameMusicVolume:0.00} sound {c.gameSoundVolume:0.00} difficulty {c.difficulty} speed {c.gameSpeed:0.00}" : null };
+                        return (object?)new Dictionary<string, object?> { ["status"] = Il2Cpp.GameAPP.theGameStatus.ToString(), ["timeScale"] = UnityEngine.Time.timeScale };
                     });
                 case "travel-limited": return OnMain(() => (object?)FusionMP.Play.PlayProbe.TravelLimited());
                 case "recipes":
