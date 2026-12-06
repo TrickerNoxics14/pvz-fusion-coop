@@ -3,8 +3,9 @@
 FusionMP is a co-op multiplayer mod. It is made possible by other people's work, which belongs to them.
 
 - **Plants vs. Zombies** is a game by PopCap, owned by Electronic Arts. This project is an unofficial fan project and is not affiliated with or endorsed by them.
-- **PvZ Fusion** (the 4.2 game that FusionMP plays on) is by its developer team. From the game's own credits: Program and Director: LanPiaoPiaoFly. Animation: LanPiaoPiaoFly. Artist and Visual Director: FanyuToast. Video Editor: Mengluo. Animation Helper: Shameimaru Aya. Art Helper: Landie. The game files are included in the game download of this repository's release with the developer's permission, as reported by this repository's owner.
-- **PvZ Fusion+** and its helper library **CustomizeLib** are community mods made by their own authors, included in the game download so that the plants and levels of the version we play are the same for everybody. Their credit lives in those mods; their work is theirs.
+- **PvZ Fusion** (the 4.2 game that FusionMP plays on) is by its developer team. From the game's own credits: Program and Director: LanPiaoPiaoFly. Animation: LanPiaoPiaoFly. Artist and Visual Director: FanyuToast. Video Editor: Mengluo. Animation Helper: Shameimaru Aya. Art Helper: Landie. The game files are offered in the game download of this repository's release with the developer's permission, as reported by this repository's owner.
+- **PvZ Fusion+** ([Hubtech280/PlantsPlus](https://github.com/Hubtech280/PlantsPlus)): mod creator and concepts Auro (Hubtech280/Aurora); plant and fusion artwork by Red Reel, Retrosphere, Aris and Roshade. **It is not included in this repository's downloads.** The launcher downloads it from its authors' own release page and installs it only if it is exactly the file our signed list names.
+- **CustomizeLib** (original by Infinite75; MelonLoader port by Hubtech280, [Hubtech280/CustomizeLib.Melonloader](https://github.com/Hubtech280/CustomizeLib.Melonloader)). Not included either; the launcher gets it from the authors' release page the same way.
 - **MelonLoader** (loader and mod framework) by LavaGang, under the Apache License 2.0 (its text is in the game download, `MelonLoader/Documentation/LICENSE.md`).
 - **Unity** engine by Unity Technologies.
 
