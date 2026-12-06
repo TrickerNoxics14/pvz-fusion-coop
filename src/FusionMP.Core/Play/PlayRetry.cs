@@ -21,6 +21,9 @@ namespace FusionMP.Core.Play
 
         public void Clear() => _held.Clear();
 
+        /// <summary>A friend who left has nobody to answer: whatever of theirs still waits is dropped.</summary>
+        public int DropPlayers(Func<byte, bool> gone) => _held.RemoveAll(x => gone(x.Who));
+
         /// <summary>Tries every waiting request again, oldest first; those that are decided (or out of time) are delivered and dropped.</summary>
         public void Pump(long nowMs, Func<byte, ActionRequest, ActionReply> handle, Action<byte, ActionRequest, ActionReply> deliver)
         {

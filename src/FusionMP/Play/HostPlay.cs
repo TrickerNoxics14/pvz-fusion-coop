@@ -96,6 +96,7 @@ namespace FusionMP.Play
             if (Hold && h.Actions.Count > 0) { HeldMax = Math.Max(HeldMax, h.Actions.Count); }
             long frameMs = Net.NowMs();
             // Requests that found the host's hand full are tried again first (up to 3 s): the host plays too.
+            if (_retry.Count > 0) { var here = new HashSet<byte>(h.Players.Select(x => x.Id)); _retry.DropPlayers(w => !here.Contains(w)); }
             _retry.Pump(frameMs, Handle, (who, q, reply) => Deliver(h, who, q, reply, changed));
             while (!Hold && h.Actions.Count > 0)
             {
@@ -584,7 +585,7 @@ namespace FusionMP.Play
                         m.theMouseRow = fromRow; m.theMouseColumn = fromCol; SetMouseAt(m, at);
                         wheel.PickUp(); wheel.Use(m);
                         bool back = wheel.thePlantType == PlantType.Nothing;
-                        if (back) { wheel.CD = cd; wheel.avaliable = ready; }   // nothing moved: no recharge
+                        if (back) { wheel.CD = cd; wheel.avaliable = ready; if (taken != null && HostCapture.TryId(taken.Pointer, out uint backId)) _shovelled.Remove(backId); }   // nothing moved: no recharge
                         MpLog.I.Write(LogCat.INPUT, back ? LogLevel.Warn : LogLevel.Error, $"play: wheelbarrow could not unload {carried} at {row},{col}; put back: {back}" + (back ? "" : " (it is still in the host's wheelbarrow)"));
                         return back;
                     }

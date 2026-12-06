@@ -37,6 +37,17 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void HostBusy_AFriendWhoLeftHasTheirWaitingRequestsDropped()
+        {
+            var retry = new PlayRetry();
+            var done = new List<byte>();
+            retry.Hold(1, Tool(1), 0); retry.Hold(2, Tool(2), 0);
+            Check.Equal(1, retry.DropPlayers(who => who == 1));
+            retry.Pump(1, (w, q) => new ActionReply(q.LevelSeq, q.ReqId, Reason.Ok, 0), (w, q, r) => done.Add(w));
+            Check.Equal("2", string.Join(",", done));
+        }
+
+        [Test]
         public static void HostBusy_GivesUpAfterAFewSeconds_AndSaysSo()
         {
             var retry = new PlayRetry();
