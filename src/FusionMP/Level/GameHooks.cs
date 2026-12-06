@@ -123,6 +123,8 @@ namespace FusionMP.Level
             FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Compat.FusionPlusReload.Apply(h);
+            FusionMP.Compat.BundleCache.Apply(h);
+            FusionMP.Compat.ConsoleGuard.Apply(h);
         }
 
         static void Guard(string where, Action a)

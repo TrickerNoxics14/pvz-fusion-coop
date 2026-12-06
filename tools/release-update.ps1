@@ -8,6 +8,8 @@
 param([switch]$NewKey, [switch]$Publish, [string]$Repo = 'TrickerNoxics14/pvz-fusion-coop', [switch]$KeyOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# First, before this script rewrites the public key file (it would always look uncommitted after that).
+if ($Publish -and (git -C $root status --porcelain -- src)) { throw 'uncommitted or new files under src; commit first' }
 $keyDir = Join-Path $env:USERPROFILE '.fusionmp'
 $keyFile = Join-Path $keyDir 'update-key.pem'
 $rsa = [System.Security.Cryptography.RSA]::Create(3072)
@@ -27,7 +29,6 @@ if (-not $NewKey -and (Test-Path -LiteralPath $publicFile) -and ((Get-Content -L
 Set-Content -LiteralPath $publicFile -Value $cs -NoNewline
 if ($KeyOnly) { exit 0 }
 
-if ($Publish -and (git -C $root status --porcelain -- src)) { throw 'uncommitted or new files under src; commit first' }
 & dotnet build (Join-Path $root 'src\FusionMP') -c Release --nologo -v quiet -p:GameDir='C:\Games\PvZF42\P1'
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $out = Join-Path $root 'dist\update'

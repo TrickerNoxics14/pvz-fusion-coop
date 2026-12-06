@@ -148,6 +148,9 @@ namespace FusionMP.Launcher
             };
         }
 
+        /// <summary>The first mod build that survives a hidden console (ConsoleGuard).</summary>
+        const int HideConsoleFromBuild = 488932;
+
         static string? Saved()
         {
             try { return File.Exists(SettingsFile) ? File.ReadAllText(SettingsFile).Trim() : null; }
@@ -418,7 +421,11 @@ namespace FusionMP.Launcher
             try
             {
                 string exe = Path.Combine(_game, "Game Files", "PlantsVsZombiesRH.exe");
-                Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
+                // The loader's console is hidden from the mod version that can cope with that: a stray click that selects text in
+                // the visible console freezes the whole game (found 2026-12-05). An older mod would lose Fusion+'s card button.
+                string dll = Path.Combine(GameInstall.ModsDir(_game), Mod.Dll);
+                bool hide = File.Exists(dll) && Mod.BuildOf(dll) >= HideConsoleFromBuild;
+                Process.Start(new ProcessStartInfo(exe, hide ? "--melonloader.hideconsole" : "") { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
                 Show("Starting the game...");
                 // The game takes a while to appear: no second start and no update on top of it.
                 _play.Enabled = _update.Enabled = _install.Enabled = _download.Enabled = _mods.Enabled = _choose.Enabled = false;

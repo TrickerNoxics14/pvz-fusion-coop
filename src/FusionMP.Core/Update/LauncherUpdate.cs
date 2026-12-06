@@ -18,7 +18,7 @@ namespace FusionMP.Core.Update
     public static class LauncherUpdate
     {
         /// <summary>This launcher's build. Raise it with every launcher update that is published (tools/release-launcher.ps1).</summary>
-        public const int Build = 2;
+        public const int Build = 3;
         public const string Exe = "FusionMP-Launcher-4.2.exe", Manifest = "launcher.json";
         public const int MaxManifestBytes = 4096, MaxExeBytes = 32 * 1024 * 1024;
 
