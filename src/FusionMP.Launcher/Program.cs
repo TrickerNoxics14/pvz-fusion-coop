@@ -39,6 +39,7 @@ namespace FusionMP.Launcher
         readonly Label _status = new Label { AutoSize = false, Height = 60, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
         readonly Button _play = Big("Play"), _update = Big("Check for updates"), _install = Big("Install game from a zip"), _download = Big("Download the game"), _mods = Big("Get Fusion+ (from its authors)"), _choose = Big("I already have it...");
         string? _game;
+        readonly string[] _args;
 
         /// <summary>This launcher serves 4.2 only: its zip carries this file. An older game must not get 4.2's mod.</summary>
         static string? Find42(string? folder)
@@ -48,6 +49,34 @@ namespace FusionMP.Launcher
         }
         bool _busy;
         GameCheck? _check;   // the last look at the game files; null: not looked, or the list could not be read
+
+        /// <summary>The launcher keeps itself current: a newer one signed by the owner is downloaded, swapped in for this file and
+        /// started, so nobody has to fetch or delete anything. True when this window is being replaced.</summary>
+        async Task<bool> UpdateLauncher()
+        {
+            string? exe = Environment.ProcessPath;
+            if (exe == null || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            LauncherUpdate.CleanUp(exe);   // the copy an earlier update moved aside
+            if (_args.Contains("--updated") || Environment.GetEnvironmentVariable("FUSIONMP_NO_LAUNCHER_UPDATE") != null) return false;
+            string temp = exe + ".download";
+            try
+            {
+                var m = LauncherUpdate.Newer(await Task.Run(() => Fetch(LauncherUpdate.Manifest)), FusionMP.Updater.PublicKey.Pem, LauncherUpdate.Build);
+                if (m == null) return false;
+                Busy(true);
+                _status.Text = "Updating the launcher...";
+                string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
+                await DownloadFile(from + LauncherUpdate.Exe, temp, s => _status.Text = "Updating the launcher... " + s);
+                string? error = LauncherUpdate.Swap(exe, temp, m);
+                if (error != null) { Busy(false); Show(error); return false; }
+                Process.Start(new ProcessStartInfo(exe, string.Join(" ", _args.Where(a => !a.StartsWith("--")).Select(a => "\"" + a + "\"").Prepend("--updated"))) { UseShellExecute = true });
+                Busy(false);
+                Application.Exit();
+                return true;
+            }
+            catch (Exception) { Busy(false); return false; }   // no connection or the like: carry on with this launcher
+            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { } }
+        }
 
         /// <summary>Compares the game folder with the owner's signed list of the original files. Says what it found.</summary>
         async Task<string> VerifyGame()
@@ -85,6 +114,7 @@ namespace FusionMP.Launcher
 
         public LauncherForm(string[] args)
         {
+            _args = args;
             Text = "PvZ Fusion 4.2 Co-op";
             ClientSize = new Size(420, 400);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -103,11 +133,12 @@ namespace FusionMP.Launcher
             // Closing in the middle of an install would leave gigabytes half unpacked.
             FormClosing += (_, e) => { if (_busy && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; _status.Text = "Please wait until this finishes."; } };
             // The launcher next to (or inside) a game folder needs no setting up.
-            _game = Find42(args.Length > 0 ? args[0] : null) ?? Find42(Saved()) ?? Find42(AppContext.BaseDirectory);
+            _game = Find42(args.FirstOrDefault(a => !a.StartsWith("--"))) ?? Find42(Saved()) ?? Find42(AppContext.BaseDirectory);
             Show("");
             // A look at the game files when the launcher opens (quietly: nothing blocks).
             Shown += async (_, _) =>
             {
+                if (await UpdateLauncher()) return;   // a newer launcher took over
                 if (_game == null || _busy) return;
                 Busy(true);
                 string said;
