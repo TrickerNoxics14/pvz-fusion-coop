@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FusionMP.Core.Launch;
@@ -36,7 +37,7 @@ namespace FusionMP.Launcher
 
         readonly Label _folder = new Label { AutoSize = false, Height = 40, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
         readonly Label _status = new Label { AutoSize = false, Height = 60, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
-        readonly Button _play = Big("Play"), _update = Big("Check for updates"), _install = Big("Install game"), _choose = Big("I already have it...");
+        readonly Button _play = Big("Play"), _update = Big("Check for updates"), _install = Big("Install game from a zip"), _download = Big("Download the game"), _choose = Big("I already have it...");
         string? _game;
 
         /// <summary>This launcher serves 4.2 only: its zip carries this file. An older game must not get 4.2's mod.</summary>
@@ -78,17 +79,18 @@ namespace FusionMP.Launcher
         public LauncherForm(string[] args)
         {
             Text = "PvZ Fusion 4.2 Co-op";
-            ClientSize = new Size(420, 300);
+            ClientSize = new Size(420, 350);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             Padding = new Padding(24, 8, 24, 8);
             Font = new Font("Segoe UI", 10f);
             // Docked from the top: added last, shown first.
-            Controls.AddRange(new Control[] { _status, _choose, _install, _update, _play, _folder });
+            Controls.AddRange(new Control[] { _status, _choose, _install, _download, _update, _play, _folder });
             _play.Click += (_, _) => Play();
             _update.Click += async (_, _) => await CheckForUpdates();
             _install.Click += async (_, _) => await Install();
+            _download.Click += async (_, _) => await Download();
             _choose.Click += (_, _) => Choose();
             // Closing in the middle of an install would leave gigabytes half unpacked.
             FormClosing += (_, e) => { if (_busy && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; _status.Text = "Please wait until this finishes."; } };
@@ -129,7 +131,7 @@ namespace FusionMP.Launcher
                 int build = File.Exists(dll) ? Mod.BuildOf(dll) : 0;
                 version = !File.Exists(dll) ? "The mod is not installed" : build == 0 ? "Mod: older than the updates" : "Mod version " + build;
             }
-            _folder.Text = _game == null ? "No game yet. Install it from the zip." : version;
+            _folder.Text = _game == null ? "No game yet. Download it here, or install it from a zip." : version;
             _status.Text = status;
             _play.Enabled = _update.Enabled = _game != null;
         }
@@ -166,6 +168,60 @@ namespace FusionMP.Launcher
             Busy(false);
             if (error != null) { Show(error); return; }
             if (Find42(target) == null) { Show("That zip is not the 4.2 game."); return; }
+            Use(Path.GetFullPath(target));
+            await CheckForUpdates();
+        }
+
+        /// <summary>The game zip of this release: the same zip the owner hands out, downloaded over HTTPS, unpacked, and then
+        /// checked against the signed list of the original files like any other copy.</summary>
+        const string GameZip = "PvZ-Fusion-Coop-4.2-game.zip";
+
+        async Task Download()
+        {
+            using var folder = new FolderBrowserDialog { Description = "Choose a new or empty folder for the game (about 1 GB, plus 1 GB while it unpacks)", UseDescriptionForTitle = true };
+            if (folder.ShowDialog(this) != DialogResult.OK) return;
+            string target = folder.SelectedPath, temp = Path.Combine(Path.GetTempPath(), "fusionmp-game-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+            try
+            {
+                if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(target))!).AvailableFreeSpace < 3L * 1024 * 1024 * 1024
+                    || new DriveInfo(Path.GetPathRoot(temp)!).AvailableFreeSpace < 2L * 1024 * 1024 * 1024)
+                { Show("Not enough free disk space (about 3 GB are needed)."); return; }
+            }
+            catch (Exception) { }
+            Busy(true);
+            string? error = null;
+            try
+            {
+                using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("FusionMP-Launcher");
+                string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
+                using var response = await http.GetAsync(from + GameZip, HttpCompletionOption.ResponseHeadersRead);
+                response.EnsureSuccessStatusCode();
+                long total = response.Content.Headers.ContentLength ?? 0, got = 0;
+                await using (var input = await response.Content.ReadAsStreamAsync())
+                await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, true))
+                {
+                    var buffer = new byte[1 << 16]; int n; long shown = -1;
+                    while ((n = await input.ReadAsync(buffer, 0, buffer.Length)) > 0)
+                    {
+                        await output.WriteAsync(buffer, 0, n);
+                        got += n;
+                        long mb = got >> 20;
+                        if (mb != shown) { shown = mb; _status.Text = total > 0 ? $"Downloading... {got * 100 / total}% ({mb} of {total >> 20} MB)" : $"Downloading... {mb} MB"; }
+                    }
+                }
+                if (total > 0 && got != total) error = "The download was cut short. Please try again.";
+                else
+                {
+                    var progress = new Progress<int>(p => _status.Text = $"Installing... {p}%");
+                    error = await Task.Run(() => GameInstall.Install(temp, target, p => ((IProgress<int>)progress).Report(p)));
+                }
+            }
+            catch (Exception ex) { error = "Could not download the game: " + ex.Message; }
+            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { } }
+            Busy(false);
+            if (error != null) { Show(error); return; }
+            if (Find42(target) == null) { Show("The download is not the 4.2 game."); return; }
             Use(Path.GetFullPath(target));
             await CheckForUpdates();
         }
@@ -228,9 +284,9 @@ namespace FusionMP.Launcher
                 Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
                 Show("Starting the game...");
                 // The game takes a while to appear: no second start and no update on top of it.
-                _play.Enabled = _update.Enabled = _install.Enabled = _choose.Enabled = false;
+                _play.Enabled = _update.Enabled = _install.Enabled = _download.Enabled = _choose.Enabled = false;
                 await Task.Delay(TimeSpan.FromSeconds(25));
-                _install.Enabled = _choose.Enabled = true;
+                _install.Enabled = _download.Enabled = _choose.Enabled = true;
                 Show("");
             }
             catch (Exception ex) { Show("Could not start the game: " + ex.Message); }
