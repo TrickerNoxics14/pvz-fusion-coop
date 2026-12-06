@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -45,6 +46,32 @@ namespace FusionMP.Launcher
             return root != null && File.Exists(Path.Combine(root, "Game Files", "FusionMP-4.2.txt")) ? root : null;
         }
         bool _busy;
+        GameCheck? _check;   // the last look at the game files; null: not looked, or the list could not be read
+
+        /// <summary>Compares the game folder with the owner's signed list of the original files. Says what it found.</summary>
+        async Task<string> VerifyGame()
+        {
+            if (_game == null) return "";
+            string root = Path.Combine(_game, "Game Files");
+            _check = null;
+            GameManifest? list;
+            try { list = GameManifest.Read(await Task.Run(() => Fetch(GameManifest.FileName)), FusionMP.Updater.PublicKey.Pem); }
+            catch (Exception) { return "Could not check the game files (no connection)."; }
+            if (list == null) return "Could not check the game files (the list could not be trusted).";
+            var progress = new Progress<(int, int)>(p => _status.Text = $"Checking the game files... {p.Item1 * 100 / Math.Max(1, p.Item2)}%");
+            var found = await Task.Run(() => list.Check(root, (done, all) => ((IProgress<(int, int)>)progress).Report((done, all))));
+            _check = found;
+            if (!found.Safe)
+            {
+                string bad = string.Join("\n", found.Changed.Select(f => "changed: " + f).Concat(found.Missing.Select(f => "missing: " + f)).Take(12));
+                MessageBox.Show(this, "Some game files are not the originals. If you got the game from a link you do not fully trust, do not play it: get it again from a source you trust.\n\n" + bad
+                    + (found.Changed.Count + found.Missing.Count > 12 ? "\n..." : ""), "Game files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return "WARNING: " + (found.Changed.Count + found.Missing.Count) + " game file(s) are not the originals.";
+            }
+            if (found.Unknown.Count > 0)
+                return $"The game files are the originals. {found.Unknown.Count} extra program file(s) from somewhere else are in the folder: " + string.Join(", ", found.Unknown.Take(3)) + (found.Unknown.Count > 3 ? "..." : "");
+            return "The game files are the originals.";
+        }
 
         static Button Big(string text) => new Button { Text = text, Height = 44, Dock = DockStyle.Top };
 
@@ -68,6 +95,16 @@ namespace FusionMP.Launcher
             // The launcher next to (or inside) a game folder needs no setting up.
             _game = Find42(args.Length > 0 ? args[0] : null) ?? Find42(Saved()) ?? Find42(AppContext.BaseDirectory);
             Show("");
+            // A look at the game files when the launcher opens (quietly: nothing blocks).
+            Shown += async (_, _) =>
+            {
+                if (_game == null || _busy) return;
+                Busy(true);
+                string said;
+                try { said = await VerifyGame(); } catch (Exception ex) { said = "Could not check the game files: " + ex.Message; }
+                Busy(false);
+                Show(said);
+            };
         }
 
         static string? Saved()
@@ -162,8 +199,10 @@ namespace FusionMP.Launcher
                 };
             }
             catch (Exception ex) { result = "Could not update: " + ex.Message; }
+            _status.Text = result;
+            string checkedFiles = await VerifyGame();
             Busy(false);
-            Show(result);
+            Show(checkedFiles.Length == 0 ? result : result + "\n" + checkedFiles);
         }
 
         static byte[] Fetch(string name)
@@ -181,6 +220,8 @@ namespace FusionMP.Launcher
         {
             if (_game == null) return;
             if (GameRunning()) { Show("The game is already running."); return; }
+            if (_check is { Safe: false } && MessageBox.Show(this, "Some game files are not the originals (see the last warning). Play anyway?", "Game files",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try
             {
                 string exe = Path.Combine(_game, "Game Files", "PlantsVsZombiesRH.exe");

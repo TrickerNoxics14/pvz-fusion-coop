@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\FusionMP.Core\Update\Updater.cs" LinkBase="Core" />
+    <Compile Include="..\FusionMP.Core\Update/GameManifest.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Launch\GameInstall.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Updater\PublicKey.cs" LinkBase="Core" />
   </ItemGroup>

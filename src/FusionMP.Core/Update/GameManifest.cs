@@ -1,0 +1,120 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace FusionMP.Core.Update
+{
+    /// <summary>What a check of the game folder found.</summary>
+    public sealed record GameCheck(int Checked, IReadOnlyList<string> Changed, IReadOnlyList<string> Missing, IReadOnlyList<string> Unknown)
+    {
+        /// <summary>Every listed file is the original. (Programs of other people may still be there: Unknown.)</summary>
+        public bool Safe => Changed.Count == 0 && Missing.Count == 0;
+        public bool Clean => Safe && Unknown.Count == 0;
+    }
+
+    /// <summary>
+    /// The signed list of the game's files and their SHA-256 (game-files.json of the update release). The game itself is
+    /// not published here: the list only lets the launcher tell whether the folder a player has is the original, whatever
+    /// site it came from. Saves, logs and the mod (which has its own signed updates) are not on it.
+    /// </summary>
+    public sealed class GameManifest
+    {
+        public const int MaxBytes = 4 * 1024 * 1024;
+        public const string FileName = "game-files.json";
+        static readonly string[] ProgramExtensions = { ".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jar", ".msi", ".scr", ".com", ".lnk", ".so", ".sh" };
+
+        public SortedDictionary<string, string> Files { get; }
+        GameManifest(SortedDictionary<string, string> files) { Files = files; }
+
+        /// <summary>Not part of the game as shipped: a player's saves and settings, logs, and the mod with its own updates.</summary>
+        public static bool Ignored(string rel)
+        {
+            rel = rel.Replace('\\', '/');
+            if (rel.StartsWith("UserData/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("MelonLoader/Logs/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (rel.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return true;
+            string mod = "Mods/" + Updater.Dll;
+            return rel.Equals(mod, StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".old", StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".new", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsProgram(string rel) => ProgramExtensions.Contains(Path.GetExtension(rel).ToLowerInvariant());
+
+        /// <summary>The exact bytes the owner signs: every path with its hash, in a fixed order.</summary>
+        public static byte[] Signed(SortedDictionary<string, string> files)
+        {
+            var sb = new StringBuilder("FusionMP-game-files\n");
+            foreach (var (path, hash) in files) sb.Append(path).Append('\t').Append(hash.ToUpperInvariant()).Append('\n');
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+
+        static bool SafePath(string p) => p.Length > 0 && !Path.IsPathRooted(p) && !p.Contains('\\') && !p.Contains(':') && !p.Split('/').Any(s => s == ".." || s == "." || s.Length == 0);
+        static bool IsHash(string h) => h.Length == 64 && h.All(Uri.IsHexDigit);
+
+        /// <summary>Hashes the folder and signs the list (the owner's tool).</summary>
+        public static byte[] Make(string root, RSA key)
+        {
+            var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(root, path).Replace('\\', '/');
+                if (!Ignored(rel)) files[rel] = HashFile(path);
+            }
+            var sig = key.SignData(Signed(files), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            return JsonSerializer.SerializeToUtf8Bytes(new { files, signature = Convert.ToBase64String(sig) }, new JsonSerializerOptions { WriteIndented = true });
+        }
+
+        /// <summary>Null unless it is well formed, its paths stay inside the game folder, and the owner's key signed it.</summary>
+        public static GameManifest? Read(byte[] json, string publicKeyPem)
+        {
+            try
+            {
+                if (json.Length > MaxBytes) return null;
+                using var doc = JsonDocument.Parse(json);
+                var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                foreach (var p in doc.RootElement.GetProperty("files").EnumerateObject())
+                {
+                    string h = p.Value.GetString()!.ToUpperInvariant();
+                    if (!SafePath(p.Name) || !IsHash(h)) return null;
+                    files[p.Name] = h;
+                }
+                if (files.Count == 0) return null;
+                var sig = Convert.FromBase64String(doc.RootElement.GetProperty("signature").GetString()!);
+                using var rsa = RSA.Create();
+                rsa.ImportFromPem(publicKeyPem);
+                return rsa.VerifyData(Signed(files), sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1) ? new GameManifest(files) : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string HashFile(string path)
+        {
+            using var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16);
+            using var sha = SHA256.Create(); return Convert.ToHexString(sha.ComputeHash(s));
+        }
+
+        /// <summary>Compares a game folder (the one that holds PlantsVsZombiesRH.exe) with the list.</summary>
+        public GameCheck Check(string root, Action<int, int>? progress = null)
+        {
+            var changed = new List<string>(); var missing = new List<string>(); var unknown = new List<string>();
+            int n = 0;
+            foreach (var (rel, hash) in Files)
+            {
+                progress?.Invoke(++n, Files.Count);
+                string path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(path)) { missing.Add(rel); continue; }
+                try { if (HashFile(path) != hash) changed.Add(rel); }
+                catch (Exception) { changed.Add(rel); }   // unreadable: not shown to be the original
+            }
+            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(root, path).Replace('\\', '/');
+                if (!Ignored(rel) && !Files.ContainsKey(rel) && IsProgram(rel)) unknown.Add(rel);
+            }
+            unknown.Sort(StringComparer.Ordinal);
+            return new GameCheck(Files.Count, changed, missing, unknown);
+        }
+    }
+}
