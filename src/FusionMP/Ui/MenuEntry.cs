@@ -31,6 +31,8 @@ namespace FusionMP.Ui
             _nextPollMs = now + 500;
 
             var menu = GameObject.Find(MenuPath);
+            // Parallel Spacetime (NewPVZ) has a main menu under the same path: co-op is not there yet, so no entry at all.
+            if (menu != null && menu.scene.name == "NewPVZ") menu = null;
             if (menu == null) { Installed = false; _fallbackNeeded = false; _missingSinceMs = 0; return; }
             var pt = menu.transform.Find("Nameboard2"); // Transform.Find also finds inactive children
             if (pt == null)
@@ -60,6 +62,23 @@ namespace FusionMP.Ui
                 _fallbackNeeded = true; Installed = false;
                 LogOnce("installing the Multiplayer entry failed: " + ex);
             }
+        }
+
+        /// <summary>The sign is a collider, so it also hears clicks made on a screen lying over the main menu (owner
+        /// 2026-12-06: the almanac). The game's screen stack says what is in front.</summary>
+        static void Clicked()
+        {
+            string over = "";
+            try
+            {
+                var top = Il2Cpp.GameAPP.UIManager?.Peak();
+                for (int i = 0; top != null && i < top.Count; i++)
+                    if (top[i] != null && top[i].uIType != Il2Cpp.UIType.MainMenu && top[i].uIType != Il2Cpp.UIType.MainMenu_travel)
+                        over = top[i].uIType.ToString();
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "MenuEntry: cannot tell which screen is in front: " + ex.Message); }
+            if (over.Length > 0) { MpLog.I.Debug(LogCat.STATE, "Multiplayer sign ignored: " + over + " is in front"); return; }
+            LobbyScreen.Open();
         }
 
         static void LogOnce(string why)
@@ -95,7 +114,7 @@ namespace FusionMP.Ui
                 var prt = plank.GetComponent<RectTransform>();
                 FitPlank(prt, label.GetComponent<RectTransform>(), t);
                 var rect = prt.rect;
-                UiKit.MakeClickable(plank, rect.width, rect.height, LobbyScreen.Open);
+                UiKit.MakeClickable(plank, rect.width, rect.height, Clicked);
                 var col = plank.GetComponent<BoxCollider2D>();
                 if (col != null) col.offset = rect.center; // the pivot is no longer the rect's centre
             }
@@ -140,7 +159,7 @@ namespace FusionMP.Ui
         public static void OnGUI()
         {
             if (!_fallbackNeeded || LobbyScreen.IsOpen) return;
-            if (GUI.Button(new Rect(12, 12, 160, 36), "Multiplayer")) LobbyScreen.Open();
+            if (GUI.Button(new Rect(12, 12, 160, 36), "Multiplayer")) Clicked();
         }
     }
 }

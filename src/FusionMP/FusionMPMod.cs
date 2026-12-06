@@ -191,6 +191,7 @@ namespace FusionMP
             try { FusionMP.Play.HostPlay.Frame(); } catch (Exception ex) { Err("HostPlay.Frame", ex); }
             try { FusionMP.Level.JoinDriver.Frame(); } catch (Exception ex) { Err("JoinDriver.Frame", ex); }
             try { FusionMP.Level.LevelUi.Frame(); } catch (Exception ex) { Err("LevelUi.Frame", ex); }
+            try { FusionMP.Mirror.NewPvzWatch.Frame(); } catch (Exception ex) { Err("NewPvzWatch.Frame", ex); }
             try { FusionMP.Play.ScratchUi.Frame(); } catch (Exception ex) { Err("ScratchUi.Frame", ex); }
             try { FusionMP.Play.VoteUi.Frame(); } catch (Exception ex) { Err("VoteUi.Frame", ex); }
             try { FusionMP.Mirror.HostCapture.Frame(); } catch (Exception ex) { Err("HostCapture.Frame", ex); }

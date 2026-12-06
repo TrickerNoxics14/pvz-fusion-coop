@@ -122,6 +122,7 @@ namespace FusionMP.Level
             FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name));
+            FusionMP.Compat.FusionPlusReload.Apply(h);
         }
 
         static void Guard(string where, Action a)

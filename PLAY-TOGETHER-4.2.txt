@@ -1,4 +1,4 @@
-VERSION G (4.2)  Everyone playing together needs the same version. It does not play with E, F or with 4.0.5.2 (versions A to D).
+VERSION H (4.2)  Everyone playing together needs the same version. It does not play with E, F, G or with 4.0.5.2 (versions A to D).
 PvZ Fusion 4.2 (English) with FusionMP co-op and PvZ Fusion+ 1.5.1. Test build, 2026-12-06.
 
 YOUR SAVE
@@ -24,6 +24,11 @@ HOST
 FRIEND
 1. Main menu: "Multiplayer". Enter your name, the host's Radmin IP, port 7777, the password, press Join.
 2. Wait about 15 seconds for "Getting your game ready" to finish.
+
+NEW IN H
+- Fixed: the sound sliders did nothing after a visit to Parallel Spacetime.
+- Fixed: the Multiplayer sign could be clicked through the almanac and other screens, and a stray Multiplayer button showed
+  inside Parallel Spacetime. Parallel Spacetime is not co-op yet.
 
 NEW IN G
 - More minigames play together: Time Attack, Gacha: Upgrade, Gacha: Rerolled, Fusion Gacha: Chaos, Advanced Gacha: Chaos,

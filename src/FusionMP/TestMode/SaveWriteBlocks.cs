@@ -43,7 +43,14 @@ namespace FusionMP.TestMode
 
             // 4.2's NewPVZ mode keeps its own saves under persistentDataPath, past SaveInfo.GetDataPath: the mode stays
             // closed in a test copy, and its folder points inside the test save if anything still asks.
-            Add(h, failed, Find(typeof(Il2Cpp.MainMenu), "ToNewPvz"), "MainMenu.ToNewPvz", skip);
+            // FUSIONMP_NEWPVZ=1 opens the mode for study. Its writers are then also skipped outright, so nothing is
+            // written even if the folder redirect below is passed by.
+            if (Environment.GetEnvironmentVariable("FUSIONMP_NEWPVZ") != "1")
+                Add(h, failed, Find(typeof(Il2Cpp.MainMenu), "ToNewPvz"), "MainMenu.ToNewPvz", skip);
+            foreach (var (type, name) in new[] { (typeof(Il2CppNewPVZ.GameLevel.NewPlayerSave), "TryWrite"), (typeof(Il2CppNewPVZ.GameLevel.NewPlayerSave), "ReplaceFile"),
+                                                 (typeof(Il2CppNewPVZ.GameLevel.SurvivalSave), "TryWrite"), (typeof(Il2CppNewPVZ.GameLevel.SurvivalSave), "TryDelete"),
+                                                 (typeof(Il2CppNewPVZ.GameLevel.DaytimeProgress), "WriteProgress") })
+                Add(h, failed, Find(type, name), type.Name + "." + name, skip);
             var own = new HarmonyMethod(typeof(SaveWriteBlocks).GetMethod(nameof(NewSaveDir)));
             Add(h, failed, Find(typeof(Il2CppNewPVZ.GameLevel.NewPlayerSave), "GetPlayerSaveDirectory"), "NewPlayerSave.GetPlayerSaveDirectory", own);
             Add(h, failed, Find(typeof(Il2CppNewPVZ.GameLevel.PlayerSaveDirectory), "GetDirectory"), "PlayerSaveDirectory.GetDirectory", own);
