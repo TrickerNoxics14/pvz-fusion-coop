@@ -88,6 +88,7 @@ namespace FusionMP.Core.Session
             FusionMP.Core.Play.Reason.Unsupported => PlayNotYet,
             FusionMP.Core.Play.Reason.Stale => "Too late: the level changed.",
             FusionMP.Core.Play.Reason.Busy => "Too many clicks; slow down.",
+            FusionMP.Core.Play.Reason.HostBusy => "The host is holding something. Retry.",
             _ => "The host said no.",
         };
         public const string StartedWithoutYou = "The level started without you.";

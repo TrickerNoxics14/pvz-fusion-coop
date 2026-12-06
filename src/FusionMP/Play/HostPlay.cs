@@ -94,15 +94,15 @@ namespace FusionMP.Play
 
             var changed = new HashSet<byte>();
             if (Hold && h.Actions.Count > 0) { HeldMax = Math.Max(HeldMax, h.Actions.Count); }
+            long frameMs = Net.NowMs();
+            // Requests that found the host's hand full are tried again first (up to 3 s): the host plays too.
+            _retry.Pump(frameMs, Handle, (who, q, reply) => Deliver(h, who, q, reply, changed));
             while (!Hold && h.Actions.Count > 0)
             {
                 var (who, q) = h.Actions.Dequeue();
                 var reply = Handle(who, q);
-                h.Reply(who, reply);
-                MpLog.I.Write(LogCat.INPUT, reply.Reason == Reason.Ok ? LogLevel.Info : LogLevel.Warn,
-                    $"level {q.LevelSeq}: player {who} request {q.ReqId} {q.Kind} type={q.PlantType}{(q.Extra ? "x" : "")} cell={q.Row},{q.Col} id={q.EntityId} -> {reply.Reason} (sun {_board.Sun})");
-                if (q.Kind == ActionKind.Plant) changed.Add(who);
-                if (Handled.Count < 1000) Handled.Add($"{who}:{q.ReqId}:{q.Kind}:{reply.Reason}");
+                if (reply.Reason == Reason.HostBusy) { _retry.Hold(who, q, frameMs); continue; }
+                Deliver(h, who, q, reply, changed);
             }
 
             long now = Net.NowMs();
@@ -112,6 +112,19 @@ namespace FusionMP.Play
                 if (!changed.Contains(id) && now < due) continue;
                 h.SendPackets(id, new PacketState(_seq, bank.All.ToArray()));
                 _nextPackets[id] = now + (bank.All.Any(p => !p.Ready) ? PacketsCoolingMs : PacketsIdleMs);
+            }
+        }
+
+        static readonly PlayRetry _retry = new PlayRetry();
+
+        static void Deliver(FusionMP.Core.Session.HostSession h, byte who, ActionRequest q, ActionReply reply, HashSet<byte> changed)
+        {
+            {
+                h.Reply(who, reply);
+                MpLog.I.Write(LogCat.INPUT, reply.Reason == Reason.Ok ? LogLevel.Info : LogLevel.Warn,
+                    $"level {q.LevelSeq}: player {who} request {q.ReqId} {q.Kind} type={q.PlantType}{(q.Extra ? "x" : "")} cell={q.Row},{q.Col} id={q.EntityId} -> {reply.Reason} (sun {_board.Sun})");
+                if (q.Kind == ActionKind.Plant) changed.Add(who);
+                if (Handled.Count < 1000) Handled.Add($"{who}:{q.ReqId}:{q.Kind}:{reply.Reason}");
             }
         }
 
@@ -173,6 +186,7 @@ namespace FusionMP.Play
 
         static void Begin(HostLevel level)
         {
+            _retry.Clear();
             _seq = level.Seq;
             _banks.Clear(); _nextPackets.Clear(); _collected.Clear(); _shovelled.Clear(); _gloveReadyAt.Clear(); _hammerAt.Clear(); _byName.Clear(); Handled.Clear(); HeldMax = 0;
             HostBelt.Reset();
@@ -235,6 +249,7 @@ namespace FusionMP.Play
 
         static void End(FusionMP.Core.Session.HostSession? h)
         {
+            _retry.Clear();
             MpLog.I.Info(LogCat.LEVEL, $"level {_seq}: play over; {_banks.Count} friend bank(s) forgotten");
             _seq = 0; _banks.Clear(); _nextPackets.Clear(); _collected.Clear(); _shovelled.Clear();
             HostBelt.Reset();
@@ -444,7 +459,8 @@ namespace FusionMP.Play
                 if (hammer == null || !hammer.gameObject.activeInHierarchy) return Reason.Unsupported;
                 if (!hammer.avaliable) return Reason.Cooling;   // 4.2: the hammer tool on ordinary levels recharges
                 var m = Mouse.Instance;
-                if (m == null || m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Cooling;   // the host is holding something
+                if (m == null) return Reason.Unsupported;
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something: not a recharge
                 if (_hammerAt.TryGetValue(owner, out float last) && Time.time - last < HammerGap) return Reason.Busy;
                 _hammerAt[owner] = Time.time;
                 // The game's own swing (the damage is inside Hammer.Use, which reads the pointer): the pointer is the
@@ -477,7 +493,7 @@ namespace FusionMP.Play
                 if (c == null || (int)c.thePlantType != type) return Reason.NotYours;   // the card changed meanwhile
                 if (Board.Instance.theSun < c.theSeedCost) return Reason.NoSun;
                 if (!c.isAvailable) return Reason.Cooling;
-                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Busy;   // the host is holding something
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something
                 int wasRow = m.theMouseRow, wasCol = m.theMouseColumn, sun = Board.Instance.theSun;
                 float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
                 PlacingOwner = (byte)owner;
@@ -511,7 +527,7 @@ namespace FusionMP.Play
                 if (!c.isAvailable) return Reason.Cooling;
                 int type = (int)c.thePlantType, sun = Board.Instance.theSun;
                 var m = Mouse.Instance;
-                if (m == null || m.theItemOnMouse != null || m.theCardOnMouse != null) return Reason.Busy;   // the host is holding something
+                if (m == null || m.theItemOnMouse != null || m.theCardOnMouse != null) return Reason.HostBusy;   // the host is holding something
                 m.ClickCard(c);   // as the host's own click: every Gods level's upgrade goes through it
                 if ((int)c.thePlantType == type && Board.Instance.theSun == sun) return Reason.Refused;
                 MpLog.I.Info(LogCat.INPUT, $"play: player {owner} upgrades card {card}: {type} -> {c.thePlantType} (sun {sun} -> {Board.Instance.theSun})");
@@ -537,7 +553,7 @@ namespace FusionMP.Play
                 if (wheel == null || m == null || !wheel.gameObject.activeInHierarchy) return Reason.Unsupported;
                 if (!wheel.avaliable || wheel.CD < wheel.fullCD) return Reason.Cooling;   // used earlier this frame: not marked unavailable yet
                 // The host holding something, or its own barrow loaded, is left alone.
-                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null || wheel.thePlantType != PlantType.Nothing) return Reason.Busy;
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null || wheel.thePlantType != PlantType.Nothing) return Reason.HostBusy;
                 int fromRow = src.thePlantRow, fromCol = src.thePlantColumn;
                 if (fromRow == row && fromCol == col) return Reason.Refused;
                 float cd = wheel.CD; bool ready = wheel.avaliable;
@@ -610,7 +626,7 @@ namespace FusionMP.Play
             {
                 var m = Mouse.Instance;
                 if (m == null) return Reason.Unsupported;
-                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Busy;   // the host is holding something
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something
                 if (piece.thePlantRow == row && piece.thePlantColumn == col) return Reason.Unsupported;
                 float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
                 int from = piece.thePlantRow * 100 + piece.thePlantColumn;

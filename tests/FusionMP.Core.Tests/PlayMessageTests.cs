@@ -65,7 +65,7 @@ namespace FusionMP.Core.Tests
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "0e" + GoldenRequest.Substring(14)));  // kind 14
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "00" + GoldenRequest.Substring(14)));  // kind 0
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 22) + "02" + GoldenRequest.Substring(24)));  // extra 2
-            Check.Throws<FrameException>(() => Raw(MsgType.ActionReply, "05000000" + "0700" + "0b" + "09000000"));                              // reason 11
+            Check.Throws<FrameException>(() => Raw(MsgType.ActionReply, "05000000" + "0700" + "0c" + "09000000"));                              // reason 12 (HostBusy, 11, is the last one)
             Check.Throws<FrameException>(() => Raw(MsgType.PacketState, GoldenPackets.Replace("0000f040", "0000c07f")));                          // NaN cooldown
             Check.Throws<FrameException>(() => Raw(MsgType.PacketState, GoldenPackets.Replace("0000f040", "000080bf")));                          // -1 cooldown
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 20)));                                       // truncated

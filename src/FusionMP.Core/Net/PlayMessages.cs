@@ -97,7 +97,7 @@ namespace FusionMP.Core.Net
         {
             uint seq = r.ReadUInt32(); ushort id = r.ReadUInt16();
             byte b = r.ReadByte();
-            if (b > (byte)Reason.Busy) throw new FrameException("bad reason " + b);
+            if (b > (byte)Reason.HostBusy) throw new FrameException("bad reason " + b);
             return new ActionReply(seq, id, (Reason)b, r.ReadUInt32());
         }
     }

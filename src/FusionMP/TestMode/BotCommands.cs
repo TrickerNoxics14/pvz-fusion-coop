@@ -173,6 +173,18 @@ namespace FusionMP.TestMode
                         }
                         return (object?)new Dictionary<string, object?> { ["last"] = FusionMP.Mirror.NewPvzWatch.Last };
                     });
+                case "button-state":   // test copies: can a real click reach this button? (its Button, the menu that owns it)
+                    return OnMain(() =>
+                    {
+                        string path = Str(args, "path") ?? throw new BotError("button-state needs path");
+                        var go = UiClick.Find(path) ?? throw new BotError("no object at " + path);
+                        var b = go.GetComponent<UnityEngine.UI.Button>();
+                        var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.MainMenu>();
+                        var cg = go.GetComponentInParent<UnityEngine.CanvasGroup>();
+                        var img = go.GetComponent<UnityEngine.UI.Image>();
+                        return (object?)new Dictionary<string, object?> { ["buttonInteractable"] = b?.interactable, ["menuInteractable"] = menu?.Interactable, ["canvasGroup"] = cg == null ? null : $"{cg.name} interactable={cg.interactable} blocks={cg.blocksRaycasts}",
+                            ["raycastTarget"] = img?.raycastTarget, ["active"] = go.activeInHierarchy, ["pointerHits"] = HitsAt(go) };
+                    });
                 case "menu-stack":   // test copies: the game's screens, top first, and the volume settings
                     return OnMain(() =>
                     {
@@ -665,6 +677,26 @@ namespace FusionMP.TestMode
             return new Dictionary<string, object?> { ["applied"] = ok, ["dataPath"] = path, ["alarms"] = SaveIsolation.Alarms, ["blockedWrites"] = SaveWriteBlocks.Blocked };
         }
 
+
+        /// <summary>What a pointer on this object's middle would meet, top first (the interface's own ray).</summary>
+        static string HitsAt(GameObject go)
+        {
+            try
+            {
+                var es = UnityEngine.EventSystems.EventSystem.current;
+                var rt = go.GetComponent<UnityEngine.RectTransform>();
+                var canvas = go.GetComponentInParent<UnityEngine.Canvas>();
+                var cam = canvas != null && canvas.renderMode != UnityEngine.RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+                var screen = UnityEngine.RectTransformUtility.WorldToScreenPoint(cam, rt.position);
+                var ev = new UnityEngine.EventSystems.PointerEventData(es) { position = screen };
+                var list = new Il2CppSystem.Collections.Generic.List<UnityEngine.EventSystems.RaycastResult>();
+                es.RaycastAll(ev, list);
+                var top = new List<string>();
+                for (int i = 0; i < list.Count && i < 4; i++) top.Add(list[i].gameObject.transform.parent?.name + "/" + list[i].gameObject.name);
+                return string.Join(" > ", top);
+            }
+            catch (Exception ex) { return "?" + ex.Message; }
+        }
         static string? Str(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         static int? Int(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int i) ? i : (int?)null;
         static double? Dbl(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double d) ? d : (double?)null;

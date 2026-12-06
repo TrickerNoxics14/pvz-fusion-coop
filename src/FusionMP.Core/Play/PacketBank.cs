@@ -5,7 +5,7 @@ using FusionMP.Core.Level;
 namespace FusionMP.Core.Play
 {
     /// <summary>Why the host accepted or refused a friend's action (one reply per request, plan 3b).</summary>
-    public enum Reason : byte { Ok, NoSun, Cooling, NotYours, Locked, UsedUp, Occupied, Refused, Unsupported, Stale, Busy }
+    public enum Reason : byte { Ok, NoSun, Cooling, NotYours, Locked, UsedUp, Occupied, Refused, Unsupported, Stale, Busy, HostBusy }
 
     /// <summary>One seed packet of one player, as the host keeps it. Cd counts up to FullCd; ready when Cd >= FullCd.
     /// MaxUses = plantings before the cooldown starts (0 or 1: every planting); Uses = plantings since the last cooldown.
