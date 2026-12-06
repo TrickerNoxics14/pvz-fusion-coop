@@ -10,7 +10,7 @@ namespace FusionMP.Core.Net
         public const int MaxPackets = 64;
     }
 
-    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8, Steer = 9, Select = 10, Upgrade = 11, Wheel = 12 }
+    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8, Steer = 9, Select = 10, Upgrade = 11, Wheel = 12, Card = 13 }
 
     /// <summary>Friend to host: plant from a packet on a cell, shovel a plant (EntityId), collect a coin (EntityId) move a plant (EntityId) to a cell with the glove, swing the hammer at a world point (Col = x, Row = y, hundredths), or send a zombie of PlantType (a zombie type) into Row (I, Zombie).</summary>
     public sealed record ActionRequest(uint LevelSeq, ushort ReqId, ActionKind Kind, int PlantType, bool Extra, short Row, short Col, uint EntityId) : IMessage
@@ -26,7 +26,7 @@ namespace FusionMP.Core.Net
         {
             uint seq = r.ReadUInt32(); ushort id = r.ReadUInt16();
             byte k = r.ReadByte();
-            if (k < 1 || k > 12) throw new FrameException("bad action kind " + k);
+            if (k < 1 || k > 13) throw new FrameException("bad action kind " + k);
             return new ActionRequest(seq, id, (ActionKind)k, r.ReadInt32(), Wire.ReadBool(r), r.ReadInt16(), r.ReadInt16(), r.ReadUInt32());
         }
     }

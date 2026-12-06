@@ -121,6 +121,7 @@ namespace FusionMP.Level
             PlantPool.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name));
+            FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name));
         }
 
         static void Guard(string where, Action a)

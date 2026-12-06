@@ -120,7 +120,7 @@ namespace FusionMP.Play
         /// <summary>The Gods levels: the cards are upgrade buttons; friends show the host's plant and price on each.</summary>
         static void SendUpgradeCards(FusionMP.Core.Session.HostSession h)
         {
-            if (!IsGods || Net.NowMs() < _upgradesAt) return;
+            if (!IsGods && !SharedBank || Net.NowMs() < _upgradesAt) return;
             _upgradesAt = Net.NowMs() + 250;
             var cards = Level.GameCalls.BankCards();
             if (cards == null) return;
@@ -131,7 +131,17 @@ namespace FusionMP.Play
             foreach (var id in _banks.Keys) h.SendUpgrades(id, state);
         }
 
-        internal static bool IsGods => Board.Instance is { } b && b != null && b.boardTag.isShooting;
+        internal static bool IsGods => Board.Instance is { } b && b != null && (b.boardTag.isShooting || b.boardTag.isSingle);   // isSingle: Solitary Spear
+
+        /// <summary>This level's cards are the host's, on every screen.</summary>
+        internal static bool SharedBank
+        {
+            get
+            {
+                var e = Net.Host?.Level?.Enter ?? Net.Join?.Level.Enter;
+                return e != null && Core.Level.LevelEligibility.SharedCards(e.LevelType, e.LevelNumber);
+            }
+        }
 
         static ActionReply Handle(byte who, ActionRequest q)
         {
@@ -454,6 +464,39 @@ namespace FusionMP.Play
                 MpLog.I.Info(LogCat.INPUT, $"play: hammer cd {cd:0.##}/{full:0.##} -> {hammer.CD:0.##} avail {hammer.avaliable}; zombie boxes {near}");
                 MpLog.I.Info(LogCat.INPUT, $"play: player {owner} hammers at ({x:0.00},{y:0.00})");
                 return Reason.Ok;
+            }
+
+            public Reason UseCard(int card, int type, int row, int col, int owner)
+            {
+                var cards = Level.GameCalls.BankCards();
+                var m = Mouse.Instance;
+                if (!SharedBank || cards == null || m == null || !OnLawn(row, col)) return Reason.Unsupported;
+                CardUI? c = null;
+                for (int i = 0, n = 0; i < cards.Count; i++)
+                    if (cards[i] != null && n++ == card) { c = cards[i]; break; }
+                if (c == null || (int)c.thePlantType != type) return Reason.NotYours;   // the card changed meanwhile
+                if (Board.Instance.theSun < c.theSeedCost) return Reason.NoSun;
+                if (!c.isAvailable) return Reason.Cooling;
+                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.Busy;   // the host is holding something
+                int wasRow = m.theMouseRow, wasCol = m.theMouseColumn, sun = Board.Instance.theSun;
+                float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
+                PlacingOwner = (byte)owner;
+                try
+                {
+                    // The game's own click on the card, then on the cell, so whatever the card does here happens.
+                    m.ClickOnCard(c);
+                    if (m.theCardOnMouse == null) return Reason.Refused;
+                    m.theMouseColumn = col; m.theMouseRow = row;
+                    if (!HostPointer.At(x, y, () => m.TryToSetPlantByCard())) return Reason.Unsupported;
+                    bool used = m.theCardOnMouse == null;
+                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner} plants from card {card} ({(PlantType)type}) at {row},{col}: {(used ? "done" : "refused by the game")} (sun {sun} -> {Board.Instance.theSun})");
+                    return used ? Reason.Ok : Reason.Occupied;
+                }
+                finally
+                {
+                    if (m.theCardOnMouse != null) { m.theCardOnMouse.PutDown(); m.ClearItemOnMouse(true); }
+                    m.theMouseRow = wasRow; m.theMouseColumn = wasCol; PlacingOwner = 0;
+                }
             }
 
             public Reason Upgrade(int card, int owner)

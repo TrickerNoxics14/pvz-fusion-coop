@@ -73,6 +73,43 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void Scratch_RoundTrip()
+        {
+            var s = (ScratchState)Decoded(new ScratchState(4, 2, 3, 62, 750, new[] { ((byte)1, 17), ((byte)3, 5) }));
+            Check.Equal("4|2|3|62|750|1:17,3:5", $"{s.LevelSeq}|{s.MenuId}|{s.Card}|{s.Cost}|{s.FirstCost}|" + string.Join(",", System.Linq.Enumerable.Select(s.Cells, c => c.Flags + ":" + c.Type)));
+            var i = (ScratchInput)Decoded(new ScratchInput(4, 2, 1, ScratchKind.Stroke, 7, new ushort[] { 100, 65535 }));
+            Check.Equal("4|2|1|Stroke|7|100,65535", $"{i.LevelSeq}|{i.MenuId}|{i.Player}|{i.Kind}|{i.Index}|" + string.Join(",", i.Points));
+        }
+
+        [Test]
+        public static void Scratch_TooMuch_Refused()
+        {
+            Check.True(Throws(() => Decoded(new ScratchState(1, 1, 1, 0, 0, new (byte, int)[ScratchState.MaxCells + 1]))), "cells");
+            Check.True(Throws(() => Decoded(new ScratchInput(1, 1, 0, ScratchKind.Stroke, 0, new ushort[ScratchInput.MaxValues + 2]))), "points");
+            Check.True(Throws(() => Decoded(new ScratchInput(1, 1, 0, ScratchKind.Stroke, 0, new ushort[1]))), "half a point");
+        }
+
+        static bool Throws(System.Action a) { try { a(); return false; } catch (System.Exception) { return true; } }
+
+        [Test]
+        public static void Scratch_GoesBothWays_AndEndsWithTheLevel()
+        {
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            uint seq = rig.Host.LevelSeq;
+            rig.Host.SendMirror(new ScratchState(seq, 1, 2, 62, 250, new[] { ((byte)1, 3) }));
+            rig.Host.SendMirror(new ScratchInput(seq, 1, 0, ScratchKind.Stroke, 0, new ushort[] { 1, 2 }));
+            rig.Pump(() => a.Scratch?.MenuId == 1 && a.Strokes.Count == 1, "state and stroke");
+            // The host's player id is ignored from a friend: the connection says who it is.
+            a.SendScratch(new ScratchInput(seq, 1, 9, ScratchKind.Finish, 0, System.Array.Empty<ushort>()));
+            (byte Player, ScratchInput Input) got = default;
+            rig.Pump(() => rig.Host.Scratches.TryDequeue(out got), "input");
+            Check.True(got.Input.Kind == ScratchKind.Finish && got.Player == a.MyId, "from that friend");
+            rig.Host.EndLevel(FusionMP.Core.Level.LevelEndReason.Left);
+            rig.Pump(() => a.Scratch == null && a.Strokes.Count == 0, "gone with the level");
+        }
+
+        [Test]
         public static void Ballot_ReachesFriends_AndTheirVotesReachTheHost()
         {
             using var rig = new Rig();

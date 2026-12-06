@@ -233,6 +233,7 @@ namespace FusionMP.Level
             MpLog.I.Info(LogCat.LEVEL, $"host: level {_type}-{_number} flags tutor={flags.HasTutor} levelData={flags.HasLevelData} canSelect={flags.CanSelectCard}"
                 + " true tags: " + string.Join(",", flags.BoardTags.Where(kv => kv.Value).Select(kv => kv.Key)));
             if (why == null && Belt && !FusionMP.Play.HostBelt.HooksOk) why = "isConvey";   // the belt cannot be dealt: alone, as before
+            if (why == null && LevelEligibility.ScratchCards(_type, _number) && !FusionMP.Play.ScratchUi.HooksOk) why = "isScratch";   // the card cannot be shared: alone
             if (why != null) { Belt = false; h.BeginSolo(why); return; }
             if (NoPick)
             {

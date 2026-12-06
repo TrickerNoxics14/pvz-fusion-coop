@@ -24,7 +24,7 @@ def encode_frame(msg_type: int, seq: int, tick: int, payload: bytes = b"") -> by
     return struct.pack("<IHII", HEADER_REST + len(payload), msg_type, seq, tick) + payload
 
 
-PROTOCOL = 13  # must equal FusionMP.Core.Net.Protocol.Version
+PROTOCOL = 14  # must equal FusionMP.Core.Net.Protocol.Version
 
 
 def encode_hello(proto: int, build_hash: str, files, name: str, password: str) -> bytes:

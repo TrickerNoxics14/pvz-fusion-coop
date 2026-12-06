@@ -249,6 +249,9 @@ namespace FusionMP.Core.Session
         /// <summary>Friends' votes on the modifier cards, for the game side to take.</summary>
         public Queue<(byte Player, ModifierCast Cast)> Casts { get; } = new Queue<(byte, ModifierCast)>();
 
+        /// <summary>Friends' scratch card inputs, for the game side to take.</summary>
+        public Queue<(byte Player, ScratchInput Input)> Scratches { get; } = new Queue<(byte, ScratchInput)>();
+
         public List<(byte Peer, SyncDetail Detail)> TakeSyncDetails()
         {
             var l = new List<(byte, SyncDetail)>(_syncDetails);
@@ -525,6 +528,9 @@ namespace FusionMP.Core.Session
                     break;
                 case ModifierCast mc:
                     if (CurrentLevel(p, MsgType.ModifierCast, mc.LevelSeq) && _levelStarted && Casts.Count < 64) Casts.Enqueue((p.Id, mc));
+                    break;
+                case ScratchInput si:
+                    if (CurrentLevel(p, MsgType.ScratchInput, si.LevelSeq) && _levelStarted && Scratches.Count < 512) Scratches.Enqueue((p.Id, si));
                     break;
                 case SyncDetail sd:
                     if (!CurrentLevel(p, MsgType.SyncDetail, sd.LevelSeq) || !_levelStarted) break;

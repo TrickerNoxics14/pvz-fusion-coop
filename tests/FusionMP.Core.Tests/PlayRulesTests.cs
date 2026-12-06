@@ -40,6 +40,7 @@ namespace FusionMP.Core.Tests
             public bool Steer(int rows, int columns) { Commands.Add($"steer {rows},{columns}"); return true; }
             public bool Select(uint id) { Commands.Add("select " + id); return true; }
             public Reason Wheel(uint id, int row, int col, int owner) { Commands.Add($"wheel {id}>{row},{col}:{owner}"); return Reason.Ok; }
+            public Reason UseCard(int card, int type, int row, int col, int owner) { Commands.Add($"card {card}:{type}@{row},{col}:{owner}"); return Reason.Ok; }
             public Reason Upgrade(int card, int owner) { Commands.Add($"upgrade {card}:{owner}"); return card == 0 ? Reason.Ok : Reason.NoSun; }
             public int TakeDrop(uint id) => Drops.Remove(id, out var t) ? t : -1;
             public bool PlaceZombie(int row, int col, int type, int owner, int cost) { if (row > 4) return false; Zombies.Add($"{type}@{row}:{owner}"); Sun -= cost; return true; }

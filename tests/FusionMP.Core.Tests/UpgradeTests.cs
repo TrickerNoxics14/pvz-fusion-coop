@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using FusionMP.Core.Level;
@@ -8,6 +9,13 @@ namespace FusionMP.Core.Tests
 {
     public static partial class SessionTests
     {
+        [Test]
+        public static void ScratchOff_IsShared_WithoutACardPick()
+        {
+            Check.True(LevelEligibility.Proven(1, 195, out bool noPick) && noPick, "shared, no pick");
+            Check.True(LevelEligibility.ScratchCards(1, 195) && !LevelEligibility.SharedCards(1, 195), "its own card, packets from the lawn");
+        }
+
         [Test]
         public static void Upgrade_FriendClickReachesTheLawn()
         {
@@ -48,6 +56,35 @@ namespace FusionMP.Core.Tests
             var read = (ActionRequest)RoundTrip(q);
             Check.True(read.Kind == ActionKind.Wheel && read.EntityId == 12 && read.Row == 3 && read.Col == 4, "over the wire");
             Check.True(PlayRules.Handle(bank, lawn, read, 2).Reason == Reason.Ok && lawn.Commands.Contains("wheel 12>3,4:2"), "the host wheels it");
+        }
+
+        [Test]
+        public static void SharedCard_FriendPlantsFromTheHostsBank()
+        {
+            var lawn = new PlayRulesTests.FakeBoard();
+            var bank = PacketBank.Build(Array.Empty<Pick>(), Array.Empty<int>(), new HashSet<int>(), (_, _) => (0, 1f, 1));
+            var q = new FriendPending().Card(7, 3, 256, 2, 4, 100)!;
+            var read = (ActionRequest)RoundTrip(q);
+            Check.True(read.Kind == ActionKind.Card && read.EntityId == 3 && read.PlantType == 256 && read.Row == 2 && read.Col == 4, "over the wire");
+            Check.True(PlayRules.Handle(bank, lawn, read, 2).Reason == Reason.Ok && lawn.Commands.Contains("card 3:256@2,4:2"), "the host uses its card");
+            Check.True(LevelEligibility.SharedCards(1, 179) && LevelEligibility.Proven(1, 179, out bool own) && own, "gacha shares the host's cards");
+            Check.True(LevelEligibility.SharedCards(1, 196) && LevelEligibility.HostPicks(1, 196) && !LevelEligibility.SharedCards(1, 1), "tower defense: the host picks");
+        }
+
+        [Test]
+        public static void RandomConveyorLevels_ShareTheBelt()
+        {
+            var tags = LevelEligibility.BlockingTags.Concat(new[] { "enableAllTravelPlant", "isElementRandom" }).Distinct()
+                .ToDictionary(t => t, t => t is "isConvey" or "disableSelectCard" or "isSuperRandom" or "isElementRandom" or "enableAllTravelPlant");
+            var f = new LevelFlags(1, false, false, false, tags);
+            Check.True(LevelEligibility.IsConveyor(f) && LevelEligibility.NoCardPick(f) && LevelEligibility.WhyNot(f) == null, "challenges 80 and 168");
+        }
+
+        [Test]
+        public static void PurgatoryGacha_VotesOnItsCards()
+        {
+            Check.True(LevelEligibility.CardVotes(1, 181) && !LevelEligibility.CardVotes(1, 179), "only the level with the menu");
+            Check.True(LevelEligibility.SharedCards(1, 181) && LevelEligibility.Proven(1, 181, out bool own) && own, "and the host's cards");
         }
 
         static IMessage RoundTrip(IMessage m)

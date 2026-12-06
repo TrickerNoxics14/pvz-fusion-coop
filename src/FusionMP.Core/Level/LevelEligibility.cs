@@ -37,7 +37,7 @@ namespace FusionMP.Core.Level
         }
 
         /// <summary>Rules a conveyor minigame may add on top of the belt.</summary>
-        static readonly string[] BeltRules = { "isNight", "isRoof", "bungiBattle", "isSquash", "isLoonGame", "smallZombie" };   // boss fights (77, 144) unproven: solo
+        static readonly string[] BeltRules = { "isNight", "isRoof", "bungiBattle", "isSquash", "isLoonGame", "smallZombie", "isSuperRandom", "isElementRandom", "enableAllTravelPlant" };   // boss fights (77, 144) unproven: solo
 
         /// <summary>A conveyor level: Adventure 27, 36, 45, or a challenge-menu minigame on a belt. Cards arrive on a belt
         /// and are dealt in turn (BeltDeal).</summary>
@@ -67,15 +67,25 @@ namespace FusionMP.Core.Level
         /// <summary>The Gods challenges: each card is a plant's upgrade button, so the host picks them on the card screen
         /// and every player then has the same ones (owner 2026-12-05).</summary>
         public static bool HostPicks(int levelType, int number)
-            => levelType == 1 && number is 40 or 41 or 72 or 73 or 84 or 85 or 88 or 113 or 121 or 130 or 159 or 170;
+            => levelType == 1 && number is 40 or 41 or 72 or 73 or 84 or 85 or 88 or 113 or 121 or 130 or 159 or 170 or 196;
+
+        /// <summary>Levels whose cards change or cost differently per game (gacha, tower defense): friends see the
+        /// host's cards and plant from them (4.2).</summary>
+        public static bool SharedCards(int levelType, int number) => levelType == 1 && number is 179 or 180 or 181 or 196;
+
+        /// <summary>Levels outside Travel that open the upgrade-card menu: everyone votes, as on Travel.</summary>
+        public static bool CardVotes(int levelType, int number) => levelType == 1 && number == 181;
+
+        /// <summary>Scratch Off: one scratch card for everyone, bought and scratched by any player.</summary>
+        public static bool ScratchCards(int levelType, int number) => levelType == 1 && number == 195;
 
         /// <summary>Challenges shared because a two-copy run showed the same on both screens (2026-12-05), whatever their
         /// rules: others with the same rules did not (151: treasure mounds in other places). NoPick: the level gives cards.</summary>
         public static bool Proven(int levelType, int number, out bool noPick)
         {
-            if (HostPicks(levelType, number)) { noPick = true; return true; }
-            noPick = number is 93 or 95 or 112 or 167 or 169;
-            return levelType == 1 && (noPick || number is 183 or 184);
+            if (HostPicks(levelType, number) || SharedCards(levelType, number)) { noPick = true; return true; }
+            noPick = number is 93 or 95 or 112 or 167 or 169 or 114 or 98 or 195;
+            return levelType == 1 && (noPick || number is 183 or 184 or 193);
         }
 
         /// <summary>Host alone (trial 2026-12-05): 37, 38 and 40 open a mode-choice box on every screen; the shop of 24

@@ -36,6 +36,8 @@ namespace FusionMP.Core.Net
                     case MsgType.LevelEnter: m = LevelEnter.Read(r); break;
                     case MsgType.HostProgress: m = HostProgress.Read(r); break;
                     case MsgType.ModifierBallot: m = ModifierBallot.Read(r); break;
+                    case MsgType.ScratchState: m = ScratchState.Read(r); break;
+                    case MsgType.ScratchInput: m = ScratchInput.Read(r); break;
                     case MsgType.ModifierCast: m = ModifierCast.Read(r); break;
                     case MsgType.LevelLoaded: m = LevelLoaded.Read(r); break;
                     case MsgType.MyPicks: m = MyPicks.Read(r); break;

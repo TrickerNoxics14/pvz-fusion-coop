@@ -534,7 +534,7 @@ namespace FusionMP.Mirror
             _hostPaused = paused;
             var host = Net.Join?.Players.FirstOrDefault(p => p.Id == 0)?.Name ?? "The host";
             MpLog.I.Info(LogCat.LEVEL, paused ? "mirror: the host paused" : "mirror: the host resumed");
-            if (paused) Level.LevelUi.ShowWaiting(UserText.HostPaused(host), null);
+            if (paused && Net.Join?.Ballot == null && Net.Join?.Scratch == null) Level.LevelUi.ShowWaiting(UserText.HostPaused(host), null);   // a vote is up: not over it
             else Level.LevelUi.HideWaiting();
         }
 

@@ -40,6 +40,7 @@ namespace FusionMP.Core.Tests
             public bool Steer(int rows, int columns) => false;
             public bool Select(uint id) => false;
             public Reason Wheel(uint id, int row, int col, int owner) => Reason.Unsupported;
+            public Reason UseCard(int card, int type, int row, int col, int owner) => Reason.Unsupported;
             public Reason Upgrade(int card, int owner) => Reason.Unsupported;
         }
 

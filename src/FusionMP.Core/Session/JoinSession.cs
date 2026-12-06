@@ -85,6 +85,18 @@ namespace FusionMP.Core.Session
             if (State == JoinState.InLobby) _client.Conn?.Send(c, 0);
         }
 
+        /// <summary>The host's scratch card; null when none is open.</summary>
+        public ScratchState? Scratch { get; private set; }
+        /// <summary>Scratch strokes not yet drawn (main thread).</summary>
+        public Queue<ScratchInput> Strokes { get; } = new Queue<ScratchInput>();
+
+        public void SendScratch(ScratchInput i)
+        {
+            if (State == JoinState.InLobby) _client.Conn?.Send(i, 0);
+        }
+
+        void NoScratch() { Scratch = null; Strokes.Clear(); }
+
         public void SendSyncDetail(SyncDetail d)
         {
             if (State != JoinState.InLobby) return;
@@ -285,7 +297,7 @@ namespace FusionMP.Core.Session
 
         void ClearRoster()
         {
-            Ballot = null;
+            Ballot = null; NoScratch();
             Players = Array.Empty<PlayerEntry>();
             MyId = NoId;
         }
@@ -328,18 +340,24 @@ namespace FusionMP.Core.Session
                 case ModifierBallot mb2 when State == JoinState.InLobby:
                     if (mb2.LevelSeq == Level.Seq) Ballot = mb2.Options.Length == 0 ? null : mb2;
                     break;
+                case ScratchState ss when State == JoinState.InLobby:
+                    if (ss.LevelSeq == Level.Seq) { if (ss.Card == 0) NoScratch(); else Scratch = ss; }
+                    break;
+                case ScratchInput si when State == JoinState.InLobby:
+                    if (si.LevelSeq == Level.Seq && Strokes.Count < 4096) Strokes.Enqueue(si);
+                    break;
                 case Net.HostProgress hp when State == JoinState.InLobby:
                     HostProgress = hp.Progress;
                     _log.Write(LogCat.LEVEL, LogLevel.Info, hp.Progress == null ? "host progress: none" : $"host progress: round {hp.Progress.Round}, level {hp.Progress.Current}");
                     break;
                 case LevelEnter le when State == JoinState.InLobby:
-                    Ballot = null;
+                    Ballot = null; NoScratch();
                     Level.OnEnter(le);
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {le.LevelSeq}: host entered type={le.LevelType} number={le.LevelNumber} seed={le.Seed} shares="
                         + string.Join(",", Array.ConvertAll(le.Shares, s => s.Id + ":" + s.Share)));
                     break;
                 case LevelSolo ls when State == JoinState.InLobby:
-                    Ballot = null;
+                    Ballot = null; NoScratch();
                     Level.OnSolo(ls);
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {ls.LevelSeq}: host plays alone ({ls.Why})");
                     break;
@@ -389,7 +407,7 @@ namespace FusionMP.Core.Session
                     if (cu.LevelSeq == Level.Seq && Level.Phase == JoinPhase.Started) { Cursors = cu; CursorsAtMs = _nowMs(); }
                     break;
                 case LevelEnd en when State == JoinState.InLobby:
-                    if (en.LevelSeq == Level.Seq) Ballot = null;
+                    if (en.LevelSeq == Level.Seq) { Ballot = null; NoScratch(); } NoScratch();
                     if (!Level.OnEnd(en)) Stale(f.Type, en.LevelSeq);
                     else _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {en.LevelSeq}: end ({en.Reason})");
                     break;

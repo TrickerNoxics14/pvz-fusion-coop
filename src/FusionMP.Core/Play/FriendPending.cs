@@ -71,6 +71,13 @@ namespace FusionMP.Core.Play
             return Open(new ActionRequest(seq, 0, ActionKind.Select, 0, false, 0, 0, id), nowMs);
         }
 
+        /// <summary>A level whose cards are the host's: plant from the card at this place in the bank.</summary>
+        public ActionRequest? Card(uint seq, int card, int type, int row, int col, long nowMs)
+        {
+            foreach (var q in Open()) if (q.Kind == ActionKind.Card && q.EntityId == (uint)card) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Card, type, false, (short)row, (short)col, (uint)card), nowMs);
+        }
+
         /// <summary>4.2's wheelbarrow: take this plant to a cell.</summary>
         public ActionRequest? Wheel(uint seq, uint id, int row, int col, long nowMs)
         {

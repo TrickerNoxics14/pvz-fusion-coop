@@ -291,6 +291,18 @@ namespace FusionMP.Play
                 var c = __instance.theCardOnMouse;
                 if (c == null) { RefusedLocal++; Say(UserText.PlayNotYet, 2f); MpLog.I.Info(LogCat.INPUT, $"friend play: planting without a card (type {(int)__instance.thePlantTypeOnMouse}) refused here"); return false; }
                 int row = __instance.theMouseRow, col = __instance.theMouseColumn;
+                if (HostPlay.SharedBank)
+                {
+                    var cards = Level.GameCalls.BankCards();
+                    for (int i = 0, n = 0; cards != null && i < cards.Count; i++)
+                    {
+                        if (cards[i] == null) continue;
+                        if (cards[i].Pointer == c.Pointer) { Send(_pending.Card(_seq, n, (int)c.thePlantType, row, col, Net.NowMs()), $"card {n} at {row},{col}"); break; }
+                        n++;
+                    }
+                    c.PutDown(); __instance.ClearItemOnMouse(true);
+                    return false;
+                }
                 Send(_pending.Plant(_seq, HostPlay.KeyOf(c), c.isExtra, row, col, Net.NowMs(), FriendDrops.IdOf(c.Pointer) is uint drop && drop != 0 ? drop : FriendBelt.IdOf(c.Pointer)), $"plant {HostPlay.KeyOf(c)}{(c.isExtra ? "x" : "")} at {row},{col}");
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: plant click: " + ex); }
@@ -511,7 +523,7 @@ namespace FusionMP.Play
         static void CdPre(CardUI __instance)
         {
             var ps = _packets;
-            if (!Active || ps == null || __instance == null || HostPlay.IsGods || FriendBelt.IdOf(__instance.Pointer) != 0 || FriendDrops.IdOf(__instance.Pointer) != 0) return;
+            if (!Active || ps == null || __instance == null || HostPlay.IsGods || HostPlay.SharedBank || FriendBelt.IdOf(__instance.Pointer) != 0 || FriendDrops.IdOf(__instance.Pointer) != 0) return;
             try
             {
                 Packet? p = null;

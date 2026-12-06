@@ -448,6 +448,8 @@ namespace FusionMP.TestMode
                         }).ToList();
                         return (object?)new Dictionary<string, object?> { ["options"] = list };
                     });
+                case "scratch":   // test copies: the Scratch Off card, through the same methods as clicks
+                    return OnMain(() => (object?)FusionMP.Play.ScratchUi.Bot(Str(args, "op") ?? "", Int(args, "index") ?? 0));
                 case "vote":   // test copies: a friend votes through its box's own path; the host through the card click
                     return OnMain(() =>
                     {

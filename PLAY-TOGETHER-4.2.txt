@@ -1,4 +1,4 @@
-VERSION F (4.2)  Everyone playing together needs the same version. It does not play with E or with 4.0.5.2 (versions A to D).
+VERSION G (4.2)  Everyone playing together needs the same version. It does not play with E, F or with 4.0.5.2 (versions A to D).
 PvZ Fusion 4.2 (English) with FusionMP co-op and PvZ Fusion+ 1.5.1. Test build, 2026-12-06.
 
 YOUR SAVE
@@ -25,8 +25,12 @@ FRIEND
 1. Main menu: "Multiplayer". Enter your name, the host's Radmin IP, port 7777, the password, press Join.
 2. Wait about 15 seconds for "Getting your game ready" to finish.
 
-NEW IN F
-- Friends can use the wheelbarrow: pick it and click a plant, then pick it again and click where it goes.
+NEW IN G
+- More minigames play together: Time Attack, Gacha: Upgrade, Gacha: Rerolled, Fusion Gacha: Chaos, Advanced Gacha: Chaos,
+  Purgatory Gacha, Scratch Off, tower defense, Solitary Spear and Super Conveyor Belt.
+- Purgatory Gacha: everyone votes on the cards.
+- Scratch Off: one scratch card for everyone. Anyone can buy it, scratch, reroll and finish. Won seed packets lie on
+  the lawn for whoever takes them first (they fade after a short while).
 
 NOT SHARED YET
 - Travel Rogue and Hover Garden are played alone.

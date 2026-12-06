@@ -218,8 +218,9 @@ namespace FusionMP.Play
             var h = Net.Host!;
             if (Time.unscaledTime < _next) return;
             _next = Time.unscaledTime + 0.2f;
-            bool travel = h.Level != null && h.LevelStarted && Board.Instance != null && Board.Instance.boardTag.isTravel
-                && GameAPP.theBoardType == LevelType.Survival;
+            bool travel = h.Level != null && h.LevelStarted && Board.Instance != null
+                && (Board.Instance.boardTag.isTravel && GameAPP.theBoardType == LevelType.Survival
+                    || h.Level.Enter is { } e && FusionMP.Core.Level.LevelEligibility.CardVotes(e.LevelType, e.LevelNumber));
             // Voters: the host and the friends who are in the running level and can see the box.
             var present = travel ? h.Players.Select(p => p.Id).Where(id => id == ModifierVote.HostId || h.MirrorsTo(id)).ToArray() : Array.Empty<byte>();
             _menu = travel && present.Length > 1 ? UnityEngine.Object.FindObjectOfType<TravelBuffMenu>() : null;
@@ -411,6 +412,7 @@ namespace FusionMP.Play
                 }
                 // A zombie card cannot be skipped: no Skip button then.
                 if (_own.TryCast<TravelBuffMenu>() is { } cardsMenu && cardsMenu.cancelButton != null) cardsMenu.cancelButton.SetActive(b.Options.Length > b.Cards.Length);
+                HideRefresh(_own);
                 _ownKey = key; _ownFilled = true;
                 MpLog.I.Info(LogCat.LEVEL, $"vote {b.VoteId}: the host's {b.Cards.Length} cards are on this screen");
             }
@@ -419,6 +421,15 @@ namespace FusionMP.Play
             _options = b.Options;
             ShowHostLine(b.Counts, b.Waiting, b.Seconds);
             return true;
+        }
+
+        /// <summary>Only the host rerolls, and the button here would count the friend's own rerolls: not shown.</summary>
+        static void HideRefresh(BaseMenu menu)
+        {
+            // The button is the label's parent (the game's own kind of button, not a Unity one).
+            foreach (var text in menu.GetComponentsInChildren<TMP_Text>(true))
+                if ((text.text ?? "").StartsWith("Refresh", StringComparison.Ordinal))
+                    text.transform.parent.gameObject.SetActive(false);
         }
 
         /// <summary>The game's shop screen with the host's slots. False: it cannot be drawn (the list box then).</summary>
@@ -478,7 +489,7 @@ namespace FusionMP.Play
         }
 
         /// <summary>Where a menu sits in the game's menu stack: 2 on top, 1 under another one, 0 not there.</summary>
-        static int InStack(UIResourcesLoader ui, BaseMenu menu)
+        internal static int InStack(UIResourcesLoader ui, BaseMenu menu)
         {
             bool Holds(Il2CppSystem.Collections.Generic.List<BaseMenu> list)
             {
@@ -611,6 +622,7 @@ namespace FusionMP.Play
             var b = Net.Join?.Ballot;
             var ui = InGameUI.Instance;
             if (b == null || ui == null) { CloseOwn(); CloseBox(); _ownFailed = false; return; }
+            Level.LevelUi.HideWaiting();   // "the host paused" came first: the vote is what to show
             bool shop = b.Options.Length > 0 && b.Options[b.Options.Length - 1] == CloseShop;
             if (shop ? OwnShop(b) : OwnScreen(b)) { CloseBox(); return; }
             string key = b.VoteId + "\n" + string.Join("\n", b.Options);

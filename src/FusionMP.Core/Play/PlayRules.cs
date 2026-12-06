@@ -32,6 +32,8 @@ namespace FusionMP.Core.Play
         bool Select(uint id);
         /// <summary>The Gods levels: presses the upgrade card at this place in the bank (shared sun).</summary>
         Reason Upgrade(int card, int owner);
+        /// <summary>Plants from the host's card at this place in its bank, which must still show this plant.</summary>
+        Reason UseCard(int card, int type, int row, int col, int owner);
         /// <summary>The wheelbarrow: carries this plant to a cell. Ok, Cooling, Busy, Occupied or Refused; nothing changed unless Ok.</summary>
         Reason Wheel(uint id, int row, int col, int owner);
     }
@@ -109,6 +111,7 @@ namespace FusionMP.Core.Play
                     return R(board.Move(q.EntityId, q.Row, q.Col, playerId));
                 case ActionKind.Upgrade: return R(q.Col < 0 ? Reason.Refused : board.Upgrade(q.Col, playerId));
                 case ActionKind.Wheel: return R(q.Row < 0 || q.Col < 0 ? Reason.Refused : board.Wheel(q.EntityId, q.Row, q.Col, playerId));
+                case ActionKind.Card: return R(q.Row < 0 || q.Col < 0 || q.EntityId > 255 ? Reason.Refused : board.UseCard((int)q.EntityId, q.PlantType, q.Row, q.Col, playerId));
                 default: return R(Reason.Unsupported);
             }
         }

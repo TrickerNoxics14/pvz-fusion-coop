@@ -9,11 +9,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "dev"))
 import sim  # noqa: E402
 
 base, say, lvl = sim.base, sim.say, sim.lvl
-OUT = r"C:\Games\PvZF_MP\scan-levels.json"
+OUT = os.path.join(base.ROOT, "scan-levels.json")
 
 
 def newest_log():
-    return max(glob.glob(r"C:\Games\PvZF_MP\P1\UserData\FusionMP\logs\*.log"), key=os.path.getmtime)
+    return max(glob.glob(os.path.join(base.ROOT, "P1", "UserData", "FusionMP", "logs", "*.log")), key=os.path.getmtime)
 
 
 class Scan(sim.Sim):
