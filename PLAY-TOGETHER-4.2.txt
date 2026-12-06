@@ -1,20 +1,22 @@
-VERSION I (4.2)  Everyone playing together needs the same version. It does not play with E, F, G, H or with 4.0.5.2 (versions A to D).
-PvZ Fusion 4.2 (English) with FusionMP co-op and PvZ Fusion+ 1.5.1. Test build, 2026-12-06.
-
-YOUR SAVE
-4.2 uses the same save folder as your older PvZ Fusion. The first start copies your save to
-%USERPROFILE%\AppData\LocalLow\LanPiaoPiao\PlantsVsZombiesRH-before-4.2
-If you go back to the older version, close both games and put that copy back.
-Use FusionMP-Launcher-4.2.exe only with this 4.2 folder, and the older launcher only with the older game.
+VERSION J (4.2)  Everyone playing together needs the same mod version (the launcher keeps it current for you).
+PvZ Fusion 4.2 (English) with FusionMP co-op and PvZ Fusion+ 1.5.1.
 
 SETUP (each player)
-1. Extract the whole zip to a short folder with English letters only, for example C:\Games\PvZ42.
-   Keep it apart from your older game folder.
-2. You need the .NET 6 Desktop Runtime (the older version needed .NET 6 too).
-3. Install Radmin VPN and join the same Radmin network.
-4. Start FusionMP-Launcher-4.2.exe and press Play. A black console window opens with the game: leave it open.
-   The first start can take a few minutes.
-5. If Windows Firewall asks, allow the game on private networks.
+1. Extract the whole zip into a short folder with English letters, for example C:\Games\PvZ42.
+   Do NOT use the Desktop or a OneDrive folder: Windows often protects those and the game cannot save there.
+2. You need the .NET 6 Desktop Runtime (free, from Microsoft).
+3. Install Radmin VPN and join the same Radmin network as your friends.
+4. Open FusionMP-Launcher-4.2.exe and press Play. The first start takes a few minutes.
+5. If Windows Firewall asks, allow the game on private networks. If Windows says the launcher is unrecognized,
+   choose "More info", then "Run anyway".
+
+UPDATES
+- The launcher updates itself when it opens. Press "Check for updates" to update the mod. Do it before you play together.
+- The launcher also checks that the game files are the originals.
+
+YOUR SAVE
+4.2 uses the same save folder as older PvZ Fusion. The first start copies your save to
+%USERPROFILE%\AppData\LocalLow\LanPiaoPiao\PlantsVsZombiesRH-before-4.2
 
 HOST
 1. Main menu: click the "Multiplayer" sign. Enter your name, keep port 7777, add a password if you like, press Host.
@@ -25,24 +27,17 @@ FRIEND
 1. Main menu: "Multiplayer". Enter your name, the host's Radmin IP, port 7777, the password, press Join.
 2. Wait about 15 seconds for "Getting your game ready" to finish.
 
-NEW IN I
-- Blessings and Curses (the two Odyssey Gacha levels) plays together: everyone votes on the difficulty.
-
-ALSO IN H
-- Fixed: the sound sliders did nothing after a visit to Parallel Spacetime.
-- Fixed: the Multiplayer sign could be clicked through the almanac and other screens, and a stray Multiplayer button showed
-  inside Parallel Spacetime. Parallel Spacetime is not co-op yet.
-
-NEW IN G
-- More minigames play together: Time Attack, Gacha: Upgrade, Gacha: Rerolled, Fusion Gacha: Chaos, Advanced Gacha: Chaos,
-  Purgatory Gacha, Scratch Off, tower defense, Solitary Spear and Super Conveyor Belt.
-- Purgatory Gacha: everyone votes on the cards.
-- Scratch Off: one scratch card for everyone. Anyone can buy it, scratch, reroll and finish. Won seed packets lie on
-  the lawn for whoever takes them first (they fade after a short while).
+WORKS TOGETHER NOW
+Adventure, Challenge, Survival, Puzzle, Vasebreaker, the Gods levels, Travel with card voting, and most Odyssey Gacha
+minigames (voting on cards and difficulty; one shared scratch card on Scratch Off).
 
 NOT SHARED YET
-- Travel Rogue and Hover Garden are played alone.
-- Fusion+ is new in co-op: expect rough edges.
+- Parallel Spacetime (the new mode in the bottom right of the main menu) is played alone.
+- Travel Rogue and Hover Garden are played alone. A few other minigames are solo too.
 
 IF SOMETHING GOES WRONG
 Send the newest files from Game Files\UserData\FusionMP\logs (from every player).
+
+CREDITS
+Game: PvZ Fusion by LanPiaoPiaoFly and team. English 4.2: Tproplay. PvZ Fusion+: Hubtech280 / Auro and artists.
+CustomizeLib: Infinite75, MelonLoader port by Hubtech280. MelonLoader: LavaGang. Full list: THIRD-PARTY.md in the repository.

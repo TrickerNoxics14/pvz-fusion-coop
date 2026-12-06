@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.IO.Compression;
 using FusionMP.Core.Launch;
 
@@ -44,6 +45,32 @@ namespace FusionMP.Core.Tests
             Check.True(GameInstall.Find(t.In("nothing")) == null, "no game there");
             string drive = Path.GetPathRoot(t.Root)!;
             Check.True(GameInstall.Install(t.Zip("Game Files/PlantsVsZombiesRH.exe"), drive)!.Contains("whole drive"), "not a drive root");
+        }
+
+        [Test]
+        public static void Launcher_NeverDeletesOrMovesTheFolderThePlayerChose()
+        {
+            // A folder on the Desktop or in OneDrive is often protected: deleting or renaming it was refused (a friend's PC, 2026-12-06).
+            using var t = new Temp();
+            Directory.CreateDirectory(t.In("chosen"));
+            var made = Directory.GetCreationTimeUtc(t.In("chosen"));
+            System.Threading.Thread.Sleep(50);
+            Check.True(GameInstall.Install(t.Zip("Game Files/PlantsVsZombiesRH.exe"), t.In("chosen")) == null, "installed into the empty folder");
+            Check.True(Directory.GetCreationTimeUtc(t.In("chosen")) == made, "the very same folder, not a replacement");
+            Directory.CreateDirectory(t.In("kept"));
+            Check.True(GameInstall.Install(t.Zip("readme.txt"), t.In("kept")) != null && Directory.Exists(t.In("kept")) && !Directory.EnumerateFileSystemEntries(t.In("kept")).Any(), "a failed install leaves the player's empty folder as it was");
+            Directory.CreateDirectory(t.In("half"));
+            Check.True(GameInstall.Install(t.Zip("Game Files/PlantsVsZombiesRH.exe", "Game Files/../../x.txt"), t.In("half")) != null && !Directory.EnumerateFileSystemEntries(t.In("half")).Any(), "nothing half-installed is left behind");
+        }
+
+        [Test]
+        public static void Launcher_ChecksItCanWriteBeforeDownloadingAnything()
+        {
+            using var t = new Temp();
+            Check.True(GameInstall.CheckWritable(t.In("new/folder")) == null && Directory.Exists(t.In("new/folder")) && !Directory.EnumerateFileSystemEntries(t.In("new/folder")).Any(), "writable, and the check leaves nothing");
+            File.WriteAllText(t.In("afile"), "x");
+            string? why = GameInstall.CheckWritable(t.In("afile/inside"));
+            Check.True(why != null && why.Contains("C:" + Path.DirectorySeparatorChar + "Games"), "a folder that cannot be written says so, and suggests one that can: " + why);
         }
 
         [Test]

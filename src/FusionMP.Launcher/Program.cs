@@ -52,17 +52,23 @@ namespace FusionMP.Launcher
 
         /// <summary>The launcher keeps itself current: a newer one signed by the owner is downloaded, swapped in for this file and
         /// started, so nobody has to fetch or delete anything. True when this window is being replaced.</summary>
-        async Task<bool> UpdateLauncher()
+        string _launcherNote = "";
+
+        async Task<bool> UpdateLauncher(bool manual = false)
         {
+            _launcherNote = "";
             string? exe = Environment.ProcessPath;
             if (exe == null || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
             LauncherUpdate.CleanUp(exe);   // the copy an earlier update moved aside
-            if (_args.Contains("--updated") || Environment.GetEnvironmentVariable("FUSIONMP_NO_LAUNCHER_UPDATE") != null) return false;
+            if (!manual && (_args.Contains("--updated") || Environment.GetEnvironmentVariable("FUSIONMP_NO_LAUNCHER_UPDATE") != null)) return false;
             string temp = exe + ".download";
             try
             {
-                var m = LauncherUpdate.Newer(await Task.Run(() => Fetch(LauncherUpdate.Manifest)), FusionMP.Updater.PublicKey.Pem, LauncherUpdate.Build);
-                if (m == null) return false;
+                byte[] json;
+                try { json = await Task.Run(() => Fetch(LauncherUpdate.Manifest)); }
+                catch (Exception) { _launcherNote = "Could not check for a newer launcher (no connection?)."; return false; }
+                var m = LauncherUpdate.Newer(json, FusionMP.Updater.PublicKey.Pem, LauncherUpdate.Build);
+                if (m == null) { _launcherNote = "The launcher is up to date (build " + LauncherUpdate.Build + ")."; return false; }
                 Busy(true);
                 _status.Text = "Updating the launcher...";
                 string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
@@ -115,7 +121,7 @@ namespace FusionMP.Launcher
         public LauncherForm(string[] args)
         {
             _args = args;
-            Text = "PvZ Fusion 4.2 Co-op";
+            Text = "PvZ Fusion 4.2 Co-op (launcher " + LauncherUpdate.Build + ")";
             ClientSize = new Size(420, 400);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -176,7 +182,8 @@ namespace FusionMP.Launcher
             }
             _folder.Text = _game == null ? "No game yet. Download it here, or install it from a zip." : version;
             _status.Text = status;
-            _play.Enabled = _update.Enabled = _mods.Enabled = _game != null;
+            _play.Enabled = _mods.Enabled = _game != null;
+            _update.Enabled = true;   // with no game it still looks for a newer launcher
         }
 
         void Busy(bool busy)
@@ -184,7 +191,7 @@ namespace FusionMP.Launcher
             _busy = busy;
             UseWaitCursor = busy;
             foreach (Control c in Controls) if (c is Button) c.Enabled = !busy;
-            if (!busy) _play.Enabled = _update.Enabled = _mods.Enabled = _game != null;
+            if (!busy) { _play.Enabled = _mods.Enabled = _game != null; _update.Enabled = true; }
         }
 
         static bool GameRunning() => Process.GetProcessesByName("PlantsVsZombiesRH").Length > 0;
@@ -337,7 +344,10 @@ namespace FusionMP.Launcher
                 if (new DriveInfo(Path.GetPathRoot(target)!).AvailableFreeSpace < 3L * 1024 * 1024 * 1024) { Show("Not enough free disk space (about 3 GB are needed)."); return; }
             }
             catch (Exception) { }
-            string staging = target + ".installing-" + Guid.NewGuid().ToString("N").Substring(0, 8), gameDir = Path.Combine(staging, "Game Files");
+            // Before anything is downloaded: can this folder be written to at all?
+            string? notWritable = GameInstall.CheckWritable(target);
+            if (notWritable != null) { Show(notWritable); return; }
+            string gameDir = Path.Combine(target, "Game Files");
             Busy(true);
             string? error = null;
             try
@@ -346,15 +356,12 @@ namespace FusionMP.Launcher
                 error = await TakePinned("the game (English 4.2 by Tproplay)", GameUrl, GameSha, gameDir)
                     ?? await TakePinned("MelonLoader", LoaderUrl, LoaderSha, gameDir);
                 if (error == null && !File.Exists(Path.Combine(gameDir, "PlantsVsZombiesRH.exe"))) error = "The download is not the game this launcher expects.";
-                if (error == null)
-                {
-                    File.WriteAllText(Path.Combine(gameDir, "FusionMP-4.2.txt"), "The 4.2 co-op game (the 4.2 launcher looks for this file).");
-                    if (Directory.Exists(target)) Directory.Delete(target);
-                    Directory.Move(staging, target);
-                }
+                if (error == null) File.WriteAllText(Path.Combine(gameDir, "FusionMP-4.2.txt"), "The 4.2 co-op game (the 4.2 launcher looks for this file).");
             }
+            catch (UnauthorizedAccessException) { error = GameInstall.NotWritable; }
             catch (Exception ex) { error = "Could not install the game: " + ex.Message; }
-            finally { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch (Exception) { } }
+            // A failed install leaves the player's folder as it was: only what this launcher put there is removed.
+            if (error != null) { try { if (Directory.Exists(gameDir)) Directory.Delete(gameDir, true); } catch (Exception) { } }
             Busy(false);
             if (error != null) { Show(error); return; }
             if (Find42(target) == null) { Show("The download is not the 4.2 game."); return; }
@@ -368,7 +375,12 @@ namespace FusionMP.Launcher
 
         async Task CheckForUpdates()
         {
-            if (_game == null) return;
+            // The launcher itself first (also when there is no game yet), by hand, so a failed check at start can be tried again.
+            Busy(true);
+            bool replaced = await UpdateLauncher(manual: true);
+            Busy(false);
+            if (replaced) return;
+            if (_game == null) { Show(_launcherNote + "\nThere is no game yet: download it or install it from a zip."); return; }
             if (GameRunning()) { Show("Close the game first."); return; }
             Busy(true);
             _status.Text = "Checking for updates...";

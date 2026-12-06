@@ -31,6 +31,7 @@ namespace FusionMP.Core.Launch
         public static string? Install(string zip, string target, Action<int>? percent = null)
         {
             string staging = "";
+            bool createdTarget = false;
             try
             {
                 target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
@@ -44,8 +45,12 @@ namespace FusionMP.Core.Launch
                 string prefix = game.FullName.Replace('\\', '/');
                 prefix = prefix.Substring(0, prefix.Length - marker.Length);
 
-                staging = target + ".installing-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-                Directory.CreateDirectory(staging);
+                // Straight into the folder the player chose: deleting or renaming that folder is refused on protected ones (Desktop,
+                // OneDrive), and a "staging" folder next to it needs the same rights. What goes wrong is cleaned out again below.
+                createdTarget = !Directory.Exists(target);   // before the check below makes it
+                staging = target;
+                string? bad = CheckWritable(target);
+                if (bad != null) { if (createdTarget) { try { Directory.Delete(target, true); } catch (Exception) { } } staging = ""; return bad; }
                 int done = 0;
                 foreach (var e in a.Entries)
                 {
@@ -59,15 +64,41 @@ namespace FusionMP.Core.Launch
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                     e.ExtractToFile(to);
                 }
-                if (Directory.Exists(target)) Directory.Delete(target);
-                Directory.Move(staging, target);
+                staging = "";   // done: nothing to clean up
                 return null;
             }
+            catch (UnauthorizedAccessException) { return NotWritable; }
             catch (Exception ex) { return "Could not install: " + ex.Message; }
             finally
             {
-                try { if (staging.Length > 0 && Directory.Exists(staging)) Directory.Delete(staging, true); } catch (Exception) { }
+                // A failed install leaves the folder as the player gave it: removed if we made it, emptied if it was theirs and empty.
+                try
+                {
+                    if (staging.Length > 0 && Directory.Exists(staging))
+                    {
+                        if (createdTarget) Directory.Delete(staging, true);
+                        else foreach (var entry in Directory.EnumerateFileSystemEntries(staging).ToList()) { if (Directory.Exists(entry)) Directory.Delete(entry, true); else File.Delete(entry); }
+                    }
+                }
+                catch (Exception) { }
             }
+        }
+
+        public static readonly string NotWritable = "Windows does not let this program write into that folder (folders on the Desktop or in OneDrive are often protected). Choose a folder such as C:" + System.IO.Path.DirectorySeparatorChar + "Games" + System.IO.Path.DirectorySeparatorChar + "PvZFusion instead.";
+
+        /// <summary>Makes sure a file can be created in the folder (made if missing) before anything is downloaded. Null when it can, else what to tell the player.</summary>
+        public static string? CheckWritable(string folder)
+        {
+            string probe = "";
+            try
+            {
+                Directory.CreateDirectory(folder);
+                probe = Path.Combine(folder, ".fusionmp-write-test-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                File.WriteAllText(probe, "x");
+                File.Delete(probe);
+                return null;
+            }
+            catch (Exception) { try { if (probe.Length > 0 && File.Exists(probe)) File.Delete(probe); } catch (Exception) { } return NotWritable; }
         }
 
         /// <summary>Unpacks a zip into a folder. Every entry is checked first: one that would land outside the folder (a path
