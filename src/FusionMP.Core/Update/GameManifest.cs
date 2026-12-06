@@ -35,7 +35,13 @@ namespace FusionMP.Core.Update
         {
             rel = rel.Replace('\\', '/');
             if (rel.StartsWith("UserData/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("MelonLoader/Logs/", StringComparison.OrdinalIgnoreCase)) return true;
-            if (rel.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return true;
+            if (rel.StartsWith("MelonLoader/", StringComparison.OrdinalIgnoreCase) && rel.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return true;
+            // Built by the game's loader on its first start, or owned by the launcher (the marker, the updater plugin).
+            if (rel.StartsWith("MelonLoader/Il2CppAssemblies/", StringComparison.OrdinalIgnoreCase)) return true;
+            const string gen = "MelonLoader/Dependencies/Il2CppAssemblyGenerator/";
+            if (rel.StartsWith(gen + "Cpp2IL/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(gen + "UnityDependencies/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(gen + "Il2CppInterop/", StringComparison.OrdinalIgnoreCase)
+                || rel.Equals(gen + "Config.cfg", StringComparison.OrdinalIgnoreCase)) return true;
+            if (rel.Equals("FusionMP-4.2.txt", StringComparison.OrdinalIgnoreCase) || rel.Equals("Plugins/FusionMP.Updater.dll", StringComparison.OrdinalIgnoreCase)) return true;
             string mod = "Mods/" + Updater.Dll;
             return rel.Equals(mod, StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".old", StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".new", StringComparison.OrdinalIgnoreCase);
         }

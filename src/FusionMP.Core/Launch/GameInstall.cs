@@ -70,6 +70,36 @@ namespace FusionMP.Core.Launch
             }
         }
 
+        /// <summary>Unpacks a zip into a folder. Every entry is checked first: one that would land outside the folder (a path
+        /// with "..", a drive or a leading slash) refuses the whole zip, and nothing is written. Null when done.</summary>
+        public static string? ExtractSafe(string zip, string dest, Action<int>? percent = null)
+        {
+            try
+            {
+                dest = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dest));
+                using var a = ZipFile.OpenRead(zip);
+                var plan = new System.Collections.Generic.List<(ZipArchiveEntry Entry, string To)>();
+                foreach (var e in a.Entries)
+                {
+                    string name = e.FullName.Replace('\\', '/');
+                    if (name.StartsWith("/") || name.Contains(':') || name.Split('/').Contains("..")) return "That download is damaged or unsafe.";
+                    string to = Path.GetFullPath(Path.Combine(dest, name));
+                    if (!to.StartsWith(dest + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return "That download is damaged or unsafe.";
+                    plan.Add((e, to));
+                }
+                int done = 0;
+                foreach (var (e, to) in plan)
+                {
+                    percent?.Invoke(done++ * 100 / Math.Max(1, plan.Count));
+                    if (e.FullName.EndsWith("/") || e.FullName.EndsWith("\\")) { Directory.CreateDirectory(to); continue; }
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    ZipFileExtensions.ExtractToFile(e, to, true);
+                }
+                return null;
+            }
+            catch (Exception ex) { return "Could not unpack: " + ex.Message; }
+        }
+
         public static void AddUpdater(string root, byte[] plugin)
         {
             Directory.CreateDirectory(PluginsDir(root));
