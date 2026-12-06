@@ -7,3 +7,5 @@ local/
 .superpowers/
 .vs/
 dist/
+*.dll
+*.pdb
