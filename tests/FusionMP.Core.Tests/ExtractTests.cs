@@ -30,6 +30,22 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void InteropFromADownload_IsBuiltAgainOnThisPc()
+        {
+            using var t = new Temp();
+            string root = t.In("game"), gen = Path.Combine(root, "Game Files", "MelonLoader"), dir = Path.Combine(gen, "Il2CppAssemblies");
+            string cfg = Path.Combine(gen, "Dependencies", "Il2CppAssemblyGenerator", "Config.cfg");
+            Check.True(GameInstall.NeedsInteropBuild(root), "none yet: built");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "Assembly-CSharp.dll"), "x");
+            Check.True(!GameInstall.NeedsInteropBuild(root) && File.Exists(Path.Combine(dir, "Assembly-CSharp.dll")), "built here: kept");
+            Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
+            File.WriteAllText(cfg, "x");
+            File.WriteAllText(Path.Combine(dir, "Il2Cppmscorlib.dll") + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+            Check.True(GameInstall.NeedsInteropBuild(root) && !Directory.Exists(dir) && !File.Exists(cfg), "one marked as downloaded: the set and its record go");
+        }
+
+        [Test]
         public static void GameManifest_IgnoresWhatTheGameBuildsItself()
         {
             Check.True(GameManifest.Ignored("MelonLoader/Il2CppAssemblies/Assembly-CSharp.dll") && GameManifest.Ignored("MelonLoader/Dependencies/Il2CppAssemblyGenerator/Cpp2IL/x.dll")

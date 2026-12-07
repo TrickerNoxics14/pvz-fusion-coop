@@ -131,6 +131,24 @@ namespace FusionMP.Core.Launch
             catch (Exception ex) { return "Could not unpack: " + ex.Message; }
         }
 
+        /// <summary>
+        /// True when MelonLoader must build the interop assemblies (MelonLoader/Il2CppAssemblies) on this start: start the game with
+        /// "--melonloader.agfregenerate". A set unpacked from a downloaded zip keeps Windows' download mark, and it was built on the PC that
+        /// made the zip, so Microsoft has never seen those files: Defender then holds the game on each one while it uploads it for a cloud
+        /// check, minutes at 0 % CPU (2026-12-07: 3 min 55 s of a 4 min 20 s start). Such a set is deleted here; the one built on this PC
+        /// carries no mark and starts in seconds.
+        /// </summary>
+        public static bool NeedsInteropBuild(string root)
+        {
+            string dir = Path.Combine(root, GameDir, "MelonLoader", "Il2CppAssemblies");
+            if (!Directory.Exists(dir)) return true;
+            if (!Directory.EnumerateFiles(dir, "*.dll").Any(f => File.Exists(f + ":Zone.Identifier"))) return false;
+            Directory.Delete(dir, true);
+            // Without the zip's record of what was built, MelonLoader builds them again even if this start is cut short.
+            File.Delete(Path.Combine(root, GameDir, "MelonLoader", "Dependencies", "Il2CppAssemblyGenerator", "Config.cfg"));
+            return true;
+        }
+
         public static void AddUpdater(string root, byte[] plugin)
         {
             Directory.CreateDirectory(PluginsDir(root));

@@ -437,8 +437,10 @@ namespace FusionMP.Launcher
                 // the visible console freezes the whole game (found 2026-12-05). An older mod would lose Fusion+'s card button.
                 string dll = Path.Combine(GameInstall.ModsDir(_game), Mod.Dll);
                 bool hide = File.Exists(dll) && Mod.BuildOf(dll) >= HideConsoleFromBuild;
-                Process.Start(new ProcessStartInfo(exe, hide ? "--melonloader.hideconsole" : "") { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
-                Show("Starting the game...");
+                bool build = GameInstall.NeedsInteropBuild(_game);
+                string args = string.Join(" ", new[] { hide ? "--melonloader.hideconsole" : "", build ? "--melonloader.agfregenerate" : "" }.Where(a => a.Length > 0));
+                Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
+                Show(build ? "Starting the game... This start builds some of the game's files first and takes a few minutes; the next ones are quick." : "Starting the game...");
                 // The game takes a while to appear: no second start and no update on top of it.
                 _play.Enabled = _update.Enabled = _install.Enabled = _download.Enabled = _mods.Enabled = _choose.Enabled = false;
                 await Task.Delay(TimeSpan.FromSeconds(25));
