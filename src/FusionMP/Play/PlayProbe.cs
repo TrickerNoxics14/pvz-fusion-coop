@@ -221,11 +221,35 @@ namespace FusionMP.Play
                 {
                     var p = ps[i];
                     if (p == null) { list.Add(null); continue; }
-                    list.Add(new Dictionary<string, object?> { ["type"] = (int)p.thePlantType, ["name"] = p.thePlantType.ToString(), ["hp"] = p.thePlantHealth });
+                    list.Add(new Dictionary<string, object?> { ["type"] = (int)p.thePlantType, ["name"] = p.thePlantType.ToString(), ["hp"] = p.thePlantHealth,
+                        ["max"] = p.thePlantMaxHealth, ["status"] = (int)p.theStatus });
                 }
             int dropped = 0;
             try { dropped = UnityEngine.Object.FindObjectsOfType<DroppedCard>().Length; } catch { }
             return new Dictionary<string, object?> { ["plants"] = list, ["droppedCards"] = dropped, ["sun"] = Board.Instance != null ? Board.Instance.theSun : -1 };
+        }
+
+        /// <summary>Host only, test copies: turns the column rule (one planting fills the whole column) on or off on this
+        /// level, to test the friend's column copies on a lawn of choice (2026-12-08).</summary>
+        public static Dictionary<string, object?> Column(bool on)
+        {
+            var b = Board.Instance ?? throw new InvalidOperationException("no board");
+            var tag = b.boardTag;
+            tag.isColumn = on;
+            b.boardTag = tag;
+            return new Dictionary<string, object?> { ["isColumn"] = b.boardTag.isColumn };
+        }
+
+        /// <summary>Host only, test copies: sets the health of the plant of this type at a cell (a worn pumpkin for the
+        /// Pumpkin repair test, 2026-12-08).</summary>
+        public static Dictionary<string, object?> Hurt(int row, int col, int type, int hp)
+        {
+            var ps = Lawnf.Get1x1Plants(col, row);
+            Plant? hit = null;
+            if (ps != null) for (int i = 0; i < ps.Count; i++) if (ps[i] != null && (int)ps[i].thePlantType == type) hit = ps[i];
+            if (hit == null) throw new InvalidOperationException($"no plant {type} at {row},{col}");
+            hit.thePlantHealth = hp;
+            return Cell(row, col);
         }
 
         /// <summary>Host only, test copies: the game's un-fuse on the plant at a cell (Mouse.DisassemblePlant, not forced).</summary>

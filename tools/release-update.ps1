@@ -26,7 +26,8 @@ else {
 $public = [string]::new([System.Security.Cryptography.PemEncoding]::Write('PUBLIC KEY', $rsa.ExportSubjectPublicKeyInfo())) -replace "`r", ''
 $cs = "namespace FusionMP.Updater`n{`n    /// <summary>The public half of the owner's signing key (written by tools/release-update.ps1).</summary>`n    static class PublicKey`n    {`n        public const string Pem = @`"$public`";`n    }`n}`n"
 if (-not $NewKey -and (Test-Path -LiteralPath $publicFile) -and ((Get-Content -LiteralPath $publicFile -Raw) -replace "`r", '') -ne $cs) { throw 'the signing key does not match the one built into the updater; -NewKey if that is intended' }
-Set-Content -LiteralPath $publicFile -Value $cs -NoNewline
+# Only when the key changed: rewriting an equal file (line endings) made every release build say "-dirty" (2026-12-08).
+if ($NewKey -or -not (Test-Path -LiteralPath $publicFile) -or ((Get-Content -LiteralPath $publicFile -Raw) -replace "`r", '') -ne $cs) { Set-Content -LiteralPath $publicFile -Value $cs -NoNewline }
 if ($KeyOnly) { exit 0 }
 
 & dotnet build (Join-Path $root 'src\FusionMP') -c Release --nologo -v quiet -p:GameDir='C:\Games\PvZF42\P1'

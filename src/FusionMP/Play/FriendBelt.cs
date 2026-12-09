@@ -37,12 +37,15 @@ namespace FusionMP.Play
                     _ids.Remove(c.Pointer);
                     HostBelt.Destroy(cm, c);
                 }
-                foreach (var card in s.Cards)
+                for (int i = 0; i < s.Cards.Length; i++)
                 {
+                    var card = s.Cards[i];
                     if (have.Contains(card.Id)) continue;
                     var made = HostBelt.Make(cm, card.Type);
                     if (made == null) break;
                     _ids[made.Pointer] = card.Id;
+                    // Where the host's card is, not the belt's start: a friend who joins mid-level sees the same belt at once.
+                    if (i < s.Xs.Length && !float.IsNaN(s.Xs[i])) { var l = made.transform.localPosition; made.transform.localPosition = new UnityEngine.Vector3(s.Xs[i], l.y, l.z); }
                 }
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "belt: friend: " + ex); }

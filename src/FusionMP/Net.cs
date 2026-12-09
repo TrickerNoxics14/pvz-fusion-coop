@@ -53,6 +53,7 @@ namespace FusionMP
             MainThread.Assert("Net.StartHost");
             Leave();
             if (!GameInfo.BuildOk) return "Can't start: the game files could not be checked (" + GameInfo.BuildError + ").";
+            FusionMP.Level.GameHooks.FinishLater("Host");
             string? pre = Preflight(); if (pre != null) return pre;
             var h = new HostSession(SessionName(), Prefs.Password, GameInfo.Build.Hash, GameInfo.Build.Files, NowMs, MpLog.I);
             string? err;
@@ -70,6 +71,8 @@ namespace FusionMP
             MainThread.Assert("Net.StartJoin");
             Leave();
             if (!GameInfo.BuildOk) return "Can't join: the game files could not be checked (" + GameInfo.BuildError + ").";
+            // Before LogicBlocks: it skips methods already hooked, so every start-up hook must be in first (review 2026-12-08).
+            FusionMP.Level.GameHooks.FinishLater("Join");
             string? pre = Preflight(); if (pre != null) return pre;
             // A friend's lawn never runs its own logic (stage 3a mirror): blocks for the length of the session.
             var hm = FusionMP.Level.GameHooks.Harmony;
@@ -87,6 +90,11 @@ namespace FusionMP
         /// <summary>Before any session: every required game hook attached, and the save backed up (design 6.3, 6.5).</summary>
         static string? Preflight()
         {
+            if (FusionMP.Level.GameHooks.HooksPending > 0)
+            {
+                MpLog.I.Error(LogCat.PATCH, "session refused: game hooks still installing");
+                return UserText.PatchesMissing("still installing");
+            }
             var missing = FusionMP.Level.GameHooks.Failed;
             if (missing.Count > 0)
             {

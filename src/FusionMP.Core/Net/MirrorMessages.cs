@@ -75,6 +75,11 @@ namespace FusionMP.Core.Net
     {
         /// <summary>Zombies only: set in Status while the host's zombie is mind-controlled (ZombieStatus stays small).</summary>
         public const ushort MindStatus = 0x8000;
+        /// <summary>Grid items only: set in Status while the host's grave or crater is not shown. On Whack-a-Zombie (1-123,
+        /// 1-124) the graves start hidden and the game shows them later; the friend's never showed (sweep 2026-12-08).</summary>
+        public const ushort HiddenStatus = 0x4000;
+        public static ushort GridItemStatus(bool shown) => shown ? (ushort)0 : HiddenStatus;
+        public static bool GridItemShown(ushort status) => (status & HiddenStatus) == 0;
         public const ushort Pos = 1, HealthBit = 2, Armor1Bit = 4, Armor2Bit = 8, StatusBit = 16, Anim = 32, RowBit = 64, SpeedBit = 128;
         public const ushort AllMask = 255;
 

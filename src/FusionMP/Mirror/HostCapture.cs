@@ -41,13 +41,15 @@ namespace FusionMP.Mirror
         static BoardState? _lastBoard;
 
         public static int Live => _live.Count;
+        /// <summary>Test copies: every captured object by its id (the position probe).</summary>
+        internal static IEnumerable<(uint Id, EntityKind Kind, Il2CppObjectBase Obj)> Objects() => _live.Values.Select(t => (t.Id, t.Kind, t.Obj));
         public static int Mismatches => _mirror?.Mismatches ?? 0;
         static bool Running => Net.Host is { LevelStarted: true } h && h.Level != null;
 
         // ---------------------------------------------------------------- hooks (Required on the host)
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void Apply(HarmonyLib.Harmony h, Action<string> fail)
+        internal static IEnumerable<bool> Steps(HarmonyLib.Harmony h, Action<string> fail)
         {
             var spawn = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(SpawnPost), BindingFlags.Static | BindingFlags.NonPublic));
             var die = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(DiePost), BindingFlags.Static | BindingFlags.NonPublic));
@@ -58,14 +60,14 @@ namespace FusionMP.Mirror
                 try { target = AccessTools.Method(t, m); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
                 if (!Patches.TryPatch(h, target, name, null, post)) fail(name);
             }
-            Hook(typeof(CreatePlant), "SetPlant", spawn);
-            Hook(typeof(CreateZombie), "SetZombie", spawn);
-            Hook(typeof(CreateZombie), "SetZombieWithMindControl", spawn);
-            Hook(typeof(CreateBullet), "SetBullet", spawn);
-            Hook(typeof(CreateItem), "SetCoin", spawn);
-            Hook(typeof(CreateMower), "SetMower", spawn);
-            Hook(typeof(GridItem), "SetGridItem", spawn);
-            Hook(typeof(Lawnf), "SetAward", spawn);   // the win trophy (run B: the friend showed none); gone when destroyed (sweep)
+            Hook(typeof(CreatePlant), "SetPlant", spawn); yield return true;
+            Hook(typeof(CreateZombie), "SetZombie", spawn); yield return true;
+            Hook(typeof(CreateZombie), "SetZombieWithMindControl", spawn); yield return true;
+            Hook(typeof(CreateBullet), "SetBullet", spawn); yield return true;
+            Hook(typeof(CreateItem), "SetCoin", spawn); yield return true;
+            Hook(typeof(CreateMower), "SetMower", spawn); yield return true;
+            Hook(typeof(GridItem), "SetGridItem", spawn); yield return true;
+            Hook(typeof(Lawnf), "SetAward", spawn); yield return true;   // the win trophy (run B: the friend showed none); gone when destroyed (sweep)
             // The wave announcements: NewZombieUpdate parents a new HugeWavePrefab / FinalWavePrefab to the board (ISIL).
             {
                 string name = "Board.NewZombieUpdate (mirror announcements)";
@@ -73,14 +75,14 @@ namespace FusionMP.Mirror
                 try { target = AccessTools.Method(typeof(Board), "NewZombieUpdate"); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
                 var pre = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(WavePre), BindingFlags.Static | BindingFlags.NonPublic));
                 var post = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(WavePost), BindingFlags.Static | BindingFlags.NonPublic));
-                if (!Patches.TryPatch(h, target, name, pre, post)) fail(name);
+                if (!Patches.TryPatch(h, target, name, pre, post)) fail(name); yield return true;
             }
-            Hook(typeof(Plant), "Die", die);
-            Hook(typeof(Zombie), "Die", die);
-            Hook(typeof(Bullet), "Die", die);
-            Hook(typeof(Mower), "Die", die);
-            Hook(typeof(CoinSun), "Die", die);
-            Hook(typeof(GridItem), "Die", die);
+            Hook(typeof(Plant), "Die", die); yield return true;
+            Hook(typeof(Zombie), "Die", die); yield return true;
+            Hook(typeof(Bullet), "Die", die); yield return true;
+            Hook(typeof(Mower), "Die", die); yield return true;
+            Hook(typeof(CoinSun), "Die", die); yield return true;
+            Hook(typeof(GridItem), "Die", die); yield return true;
         }
 
         static void SpawnPost(object __result)
@@ -265,6 +267,7 @@ namespace FusionMP.Mirror
                 case Zombie z: hp = (int)Math.Clamp(z.theHealth, int.MinValue, int.MaxValue); a1 = z.theFirstArmorHealth; a2 = z.theSecondArmorHealth; st = (ushort)((int)z.theStatus | (z.isMindControlled ? EntityState.MindStatus : 0)); row = (sbyte)z.theZombieRow; break;
                 case Bullet b: st = (ushort)(int)b.theStatus; row = (sbyte)b.theBulletRow; break;
                 case Mower m: row = (sbyte)m.theMowerRow; break;
+                case GridItem g: st = EntityState.GridItemStatus(g.gameObject.activeSelf); break;
             }
             if (obj is Entity e)
             {
@@ -459,7 +462,8 @@ namespace FusionMP.Mirror
             foreach (var x in UnityEngine.Object.FindObjectsOfType<CoinSun>()) yield return x.gameObject;
             foreach (var x in UnityEngine.Object.FindObjectsOfType<CoinMoney>()) yield return x.gameObject;
             foreach (var x in UnityEngine.Object.FindObjectsOfType<Mower>()) yield return x;
-            foreach (var x in UnityEngine.Object.FindObjectsOfType<GridItem>()) yield return x;
+            // Hidden ones too: Whack-a-Zombie's graves start hidden (their Status carries it, see EntityState.HiddenStatus).
+            foreach (var x in UnityEngine.Object.FindObjectsOfType<GridItem>(true)) yield return x;
             foreach (var x in UnityEngine.Object.FindObjectsOfType<PrizeMgr>()) yield return x;
         }
 

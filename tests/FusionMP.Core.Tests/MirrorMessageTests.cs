@@ -82,6 +82,20 @@ namespace FusionMP.Core.Tests
             Check.True(partBytes < fullBytes, $"unchanged groups are not sent ({partBytes} vs {fullBytes} bytes)");
         }
 
+        /// <summary>Sweep 2026-12-08, 1-123/1-124 (Whack-a-Zombie): the graves start hidden and the game shows them later; the
+        /// friend's own copies never showed, so its lawn had no graves. A grid item's shown/hidden now goes in its Status.</summary>
+        [Test]
+        public static void Mirror_GridItemShown_RidesInStatus()
+        {
+            Check.Equal((ushort)0, EntityState.GridItemStatus(true));
+            Check.True(EntityState.GridItemShown(EntityState.GridItemStatus(true)), "shown");
+            Check.True(!EntityState.GridItemShown(EntityState.GridItemStatus(false)), "hidden");
+            Check.True((EntityState.HiddenStatus & EntityState.MindStatus) == 0, "not the zombies' mind control bit");
+            var hidden = new EntityState(3, EntityState.StatusBit, 0, 0, 0, 0, 0, EntityState.GridItemStatus(false), 0, 0f, 0, 0f);
+            var r = (StateBatch)RoundTrip(new StateBatch(4, 1000, new[] { hidden }));
+            Check.True(!EntityState.GridItemShown(r.Entries[0].Status), "hidden survives the wire");
+        }
+
         [Test]
         public static void Mirror_RoundTrip_SyncAndSnapshot()
         {

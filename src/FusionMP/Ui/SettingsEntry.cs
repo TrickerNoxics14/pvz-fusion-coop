@@ -18,7 +18,12 @@ namespace FusionMP.Ui
 
         static readonly Option[] Options =
         {
-            new Option("FusionMP_AllFusions", "All fusions (single player and when you host)", () => Prefs.AllFusions, on => Prefs.AllFusions = on),
+            new Option("FusionMP_AllFusions", "All fusions (single player and when you host)", () => Prefs.AllFusions, on =>
+            {
+                Prefs.AllFusions = on;
+                // Its hooks wait until after the main menu when it was off at start (start-up work 2026-12-08): in now.
+                if (on) FusionMP.Level.GameHooks.FinishLater("All fusions");
+            }),
             new Option("FusionMP_FriendsOwnPlants", "Friends bring their own plants when you host", () => Prefs.FriendsOwnPlants, on => Prefs.FriendsOwnPlants = on),
         };
 

@@ -23,6 +23,13 @@ class Sweep(sim.Sim):
         self.call("P1", "enter-level", type=kind, number=n, timeout_s=60)
         time.sleep(5)
         p1 = self.level("P1")
+        if not p1.get("onCardScreen"):
+            # Some levels open on a picker first (The Gods Evolved: Fruit Ninja's rounds, It Takes Two's modes): take the
+            # leftmost option, as a player would, so the level and the co-op start (sweep 2026-12-08, 1-202 and 1-203).
+            row["option"] = self.pick_option("P1")
+            if row["option"]:
+                time.sleep(5)
+                p1 = self.level("P1")
         row["card_screen"] = p1.get("onCardScreen")
         if p1.get("onCardScreen"):
             library = p1.get("library") or []
@@ -69,6 +76,30 @@ class Sweep(sim.Sim):
         row["sync"] = [m.get("mismatchesSent"), h.get("hostMismatches"), m.get("failedCreates")]
         self.shots(f"{kind}-{n}")
         say("ROW " + json.dumps(row))
+
+    def pick_option(self, c):
+        """The leftmost shown "Select" button on c's screen, clicked; its path, or None. The label is not what takes the
+        click: the nearest object above it that does (MultipleChoiceMenu: the whole option card, Option(Clone), 3 up)."""
+        dump = os.path.join(self.out, f"ui-{c}-{time.strftime('%H%M%S')}.json")
+        try:
+            self.call(c, "dump-ui", path=dump)
+            with open(dump, encoding="utf-8") as f:
+                nodes = json.load(f).get("nodes") or []
+        except Exception as ex:
+            say(f"  option picker: no UI dump ({ex})")
+            return None
+        hits = sorted((n for n in nodes if n.get("active") and str(n.get("text") or "").strip() == "Select"), key=lambda n: (n.get("pos") or [0])[0])
+        for n in hits:
+            path = n["path"]
+            parts = path.split("/")
+            for target in ("/".join(parts[:k]) for k in range(len(parts), max(len(parts) - 5, 1), -1)):
+                try:
+                    self.call(c, "click", path=target)
+                    say(f"  option picker: clicked {target}")
+                    return target
+                except Exception:
+                    pass
+        return None
 
     def run(self, _):
         cmd = base.pwsh(base.LAUNCH, "-Copies", "P1,P2", "-AllowOthers")

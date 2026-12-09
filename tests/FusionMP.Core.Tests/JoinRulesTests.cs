@@ -69,6 +69,18 @@ namespace FusionMP.Core.Tests
             Check.Equal("Blooms_QOL.dll", r.Detail);
         }
 
+        [Test]
+        public static void JoinRules_ExtraModOnHost_Refused()
+        {
+            // Floating Pot (owner 2026-12-09): a friend without the host's FloatingPot.dll is refused, the file named.
+            var host = new[] { new BuildFile("GameAssembly.dll", "aa"), new BuildFile("FloatingPot.dll", "fp") };
+            var friend = new[] { new BuildFile("GameAssembly.dll", "aa") };
+            var r = JoinRules.Check(MakeHello(hash: "friend", files: friend), new HostRulesContext("host", host, "", 1, false, new[] { "Host" }));
+            Check.Equal(RefuseReason.VersionMismatch, r.Reason!.Value);
+            Check.Equal("FloatingPot.dll", r.Detail);
+            Check.Equal("Your game or mods don't match the host's. Different files: FloatingPot.dll.", UserText.Refused(r.Reason!.Value, r.Detail));
+        }
+
         [Test] public static void UserText_Exact_VersionMismatch() => Check.Equal("Your game or mods don't match the host's. Different files: A.dll, B.dll.", UserText.Refused(RefuseReason.VersionMismatch, "A.dll, B.dll"));
         [Test] public static void UserText_Exact_NameTaken() => Check.Equal("Someone in this session already uses the name \"Kai\".", UserText.Refused(RefuseReason.NameTaken, "Kai"));
         [Test] public static void UserText_Exact_WrongPassword() => Check.Equal("Wrong password.", UserText.Refused(RefuseReason.WrongPassword, ""));

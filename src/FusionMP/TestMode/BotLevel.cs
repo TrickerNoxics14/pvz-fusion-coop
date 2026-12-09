@@ -57,6 +57,70 @@ namespace FusionMP.TestMode
         }
         public static object? LookLawn() => UiClick.Run(LawnPath);
 
+        /// <summary>Floating Pot (spec 2026-12-09): the game's own placement answer for a tile, without placing anything.</summary>
+        public static Dictionary<string, object?> CanPlant(int type, int row, int col)
+        {
+            if (!GameCalls.BoardAlive() || Il2Cpp.GameAPP.theGameStatus != Il2Cpp.GameStatus.InGame) throw new BotError("no running level");
+            bool ok = Il2Cpp.CreatePlant.Instance.CheckBox(col, row, (Il2Cpp.PlantType)type);
+            return new Dictionary<string, object?> { ["ok"] = ok, ["type"] = type, ["row"] = row, ["col"] = col };
+        }
+
+        /// <summary>Floating Pot: a plant's prefab component class, child names and kind flags (TypeMgr).</summary>
+        public static Dictionary<string, object?> PlantInfo(int type)
+        {
+            var t = (Il2Cpp.PlantType)type;
+            var rm = Il2Cpp.GameAPP.resourcesManager;
+            GameObject? prefab = null;
+            if (rm != null && rm.plantPrefabs.ContainsKey(t)) prefab = rm.plantPrefabs[t];
+            var d = new Dictionary<string, object?>
+            {
+                ["type"] = type, ["name"] = t.ToString(),
+                ["prefab"] = prefab != null,
+                ["isPot"] = Il2Cpp.TypeMgr.IsPot(t), ["isLily"] = Il2Cpp.TypeMgr.IsLily(t), ["isWater"] = Il2Cpp.TypeMgr.IsWaterPlant(t),
+                ["data"] = Il2Cpp.PlantDataManager.PlantData_Default.ContainsKey(t),
+            };
+            if (prefab != null)
+            {
+                var plant = prefab.GetComponent<Il2Cpp.Plant>();
+                d["class"] = plant != null ? plant.GetIl2CppType().FullName : null;
+                var kids = new List<string>();
+                void Walk(Transform tr, string path, int depth)
+                {
+                    for (int i = 0; i < tr.childCount; i++)
+                    {
+                        var c = tr.GetChild(i); string p = path + "/" + c.name;
+                        var sr = c.GetComponent<SpriteRenderer>();
+                        kids.Add(p + (sr != null ? $" [sprite {(sr.sprite != null ? sr.sprite.name : "null")} order {sr.sortingOrder}]" : "") + $" pos {F(c.localPosition.x)},{F(c.localPosition.y)} scale {F(c.localScale.x)},{F(c.localScale.y)}");
+                        if (depth < 3) Walk(c, p, depth + 1);
+                    }
+                }
+                Walk(prefab.transform, "", 0);
+                d["children"] = kids; d["rootScale"] = F(prefab.transform.localScale.x) + "," + F(prefab.transform.localScale.y);
+            }
+            return d;
+        }
+
+        /// <summary>Floating Pot: every known plant that the game counts as a water plant or lily, and the first free id at or above `from`.</summary>
+        public static Dictionary<string, object?> PlantKinds(int from)
+        {
+            var rm = Il2Cpp.GameAPP.resourcesManager ?? throw new BotError("no resources manager");
+            var water = new List<string>(); var lily = new List<string>(); var pot = new List<string>();
+            var used = new HashSet<int>();
+            foreach (var t in rm.allPlants) used.Add((int)t);
+            foreach (var k in rm.plantPrefabs.Keys) used.Add((int)k);
+            foreach (var k in Il2Cpp.PlantDataManager.PlantData_Default.Keys) used.Add((int)k);
+            foreach (var v in Enum.GetValues(typeof(Il2Cpp.PlantType))) used.Add((int)v);
+            foreach (int i in used.OrderBy(x => x))
+            {
+                var t = (Il2Cpp.PlantType)i;
+                if (Il2Cpp.TypeMgr.IsWaterPlant(t)) water.Add(i + ":" + t);
+                if (Il2Cpp.TypeMgr.IsLily(t)) lily.Add(i + ":" + t);
+                if (Il2Cpp.TypeMgr.IsPot(t)) pot.Add(i + ":" + t);
+            }
+            int free = from; while (used.Contains(free)) free++;
+            return new Dictionary<string, object?> { ["water"] = water, ["lily"] = lily, ["pot"] = pot, ["free"] = free, ["maxUsed"] = used.Max(), ["count"] = used.Count };
+        }
+
         static List<string> Bank() => GameCalls.ReadBank().Select(p => p.Plant + (p.IsExtra ? "x" : "")).ToList();
 
         static string Sha(IEnumerable<string> lines)

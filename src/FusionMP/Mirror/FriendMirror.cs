@@ -30,6 +30,8 @@ namespace FusionMP.Mirror
 
         static readonly EntityRegistry _ids = new EntityRegistry();
         static readonly Dictionary<uint, Mirrored> _m = new Dictionary<uint, Mirrored>();
+        /// <summary>Test copies: every mirrored object by the host's id (the position probe).</summary>
+        internal static IEnumerable<(uint Id, EntityKind Kind, Il2CppObjectBase Obj)> Objects() => _m.Values.Where(e => e.Obj != null).Select(e => (e.Id, e.Kind, e.Obj));
         static BoardState? _board;
         static bool _on;
         static int _created, _failedCreates;
@@ -234,10 +236,11 @@ namespace FusionMP.Mirror
             if (done != null) foreach (var id in done) _flashUntil.Remove(id);
         }
 
-        /// <summary>A grave or crater of this copy that the host does not have: gone.</summary>
+        /// <summary>A grave or crater of this copy that the host does not have: gone. Hidden ones too (see OwnGridItem):
+        /// one left here would show up later where the host has nothing.</summary>
         static void RemoveUnboundGridItems()
         {
-            foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>())
+            foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>(true))
             {
                 if (g == null || _ids.TryGet(g.Pointer.ToInt64(), out _)) continue;
                 MpLog.I.Info(LogCat.SPAWN, $"mirror: removing this copy's own grid item {(int)g.theItemType} at {g.theItemRow},{g.theItemColumn} (the host has none)");
@@ -280,7 +283,8 @@ namespace FusionMP.Mirror
             if (obj == null)
             {
                 _failedCreates++;
-                MpLog.I.Error(LogCat.SPAWN, $"mirror: could not make {sp.Kind} type {sp.EntityType} (id {sp.Id}) at row {sp.Row} col {sp.Col}");
+                MpLog.I.Error(LogCat.SPAWN, $"mirror: could not make {sp.Kind} type {sp.EntityType} (id {sp.Id}) at row {sp.Row} col {sp.Col}"
+                    + (sp.Kind == EntityKind.GridItem ? "; " + CellItems(sp.Col, sp.Row) : ""));
                 // Kept as a placeholder with the host's values, so one entity this game cannot show does not make every
                 // check fail and rebuild the lawn each time; the error and FailedCreates still fail the test run.
                 _m[sp.Id] = new Mirrored { Id = sp.Id, Kind = sp.Kind, Type = sp.EntityType, Obj = null!, Got = new EntityState(sp.Id, 0, sp.X, sp.Y, 0, 0, 0, 0, 0, 0, (sbyte)sp.Row, 0) };
@@ -300,13 +304,30 @@ namespace FusionMP.Mirror
         }
 
         /// <summary>A grave or crater already on this copy's lawn at that cell (its own, from the shared seed) that no host
-        /// entity is bound to yet: taken over instead of made again.</summary>
+        /// entity is bound to yet: taken over instead of made again. Hidden ones count too: on Whack-a-Zombie 2 (1-124) the
+        /// graves start hidden on both copies and the game shows them later; skipping them left the cell counted as taken,
+        /// so the game refused the host's grave there (sweep 2026-12-08).</summary>
         static GridItem? OwnGridItem(EntitySpawn s)
         {
-            foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>())
+            foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>(true))
                 if (g != null && g.theItemColumn == s.Col && g.theItemRow == s.Row && (int)g.theItemType == s.EntityType && !_ids.TryGet(g.Pointer.ToInt64(), out _))
                     return g;
             return null;
+        }
+
+        /// <summary>For a failed grid item: what this lawn has at that cell (the game refuses a grave where its cell already counts one).</summary>
+        static string CellItems(int col, int row)
+        {
+            try
+            {
+                var parts = new List<string>();
+                foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>(true))
+                    if (g != null && (g.theItemColumn == col || g.theItemRow == row))
+                        parts.Add($"{g.theItemType}@{g.theItemRow},{g.theItemColumn}{(g.gameObject.activeInHierarchy ? "" : " hidden")}{(_ids.TryGet(g.Pointer.ToInt64(), out var id) ? " id " + id : "")}");
+                var cell = Board.Instance?.gridSystem?.GetGrid(col, row);
+                return $"cell graves {(cell == null ? "?" : cell.graveNum.ToString())}; items in that row or column: {(parts.Count == 0 ? "none" : string.Join(", ", parts))}";
+            }
+            catch (Exception ex) { return "cell check failed: " + ex.Message; }
         }
 
         /// <summary>The game's own create function on its free path, so the visuals are the game's (design 6.3).</summary>
@@ -408,6 +429,11 @@ namespace FusionMP.Mirror
                     if ((m & EntityState.HealthBit) != 0) { BodyDown(z, z.theHealth, g.Health); z.theHealth = g.Health; }
                     if ((m & EntityState.RowBit) != 0 && g.Row >= 0) z.theZombieRow = g.Row;   // a steered zombie changes rows
                     if ((m & EntityState.StatusBit) != 0 && (g.Status & EntityState.MindStatus) != 0 && !z.isMindControlled) ShowMindControl(z);
+                    break;
+                case GridItem gi:
+                    // Shown or hidden as the host's (Whack-a-Zombie: the graves start hidden; this copy's own showing never ran).
+                    bool shown = EntityState.GridItemShown(g.Status);
+                    if ((m & EntityState.StatusBit) != 0 && gi.gameObject.activeSelf != shown) gi.gameObject.SetActive(shown);
                     break;
             }
             if ((m & EntityState.Anim) != 0 && g.AnimHash != 0 && e.Obj is Entity en && en.anim != null && NeedsPlay(en.anim, g))

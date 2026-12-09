@@ -169,13 +169,17 @@ namespace FusionMP.Play
         static void Send(FusionMP.Core.Session.HostSession h, uint seq)
         {
             long now = FusionMP.Net.NowMs();
+            var spot = new Dictionary<uint, float>();
+            var cm = Belt;
+            if (cm != null) foreach (var c in OnBelt(cm)) if (_ids.TryGetValue(c.Pointer, out uint cid)) spot[cid] = c.transform.localPosition.x;
             foreach (var id in Deal!.Players)
             {
                 if (!h.MirrorsTo(id)) continue;
                 var cards = Deal!.Of(id).ToArray();
                 string key = string.Join(",", cards.Select(c => c.Id));
                 if (_sent.TryGetValue(id, out var s) && s.Sent == key && now < s.Due) continue;
-                h.SendBelt(id, new BeltState(seq, cards.Take(BeltDeal.Cap).ToArray()));
+                var sent = cards.Take(BeltDeal.Cap).ToArray();
+                h.SendBelt(id, new BeltState(seq, sent) { Xs = sent.Select(c => spot.TryGetValue(c.Id, out float x) ? x : float.NaN).ToArray() });
                 _sent[id] = (key, now + SendEveryMs);
             }
         }

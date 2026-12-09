@@ -128,7 +128,9 @@ namespace FusionMP.Level
             {
                 MpLog.I.Info(LogCat.LEVEL, $"host: next Travel round of {_type}-{_number}");
                 h.EndLevel(LevelEndReason.Finished);
+                long moneyFromFirstRound = _moneyAtStart;
                 OnEnterGame(_type, _number);
+                _moneyAtStart = moneyFromFirstRound;   // the trophy pays friends for every round, not only the last
                 OnInitZombie();
             }
 

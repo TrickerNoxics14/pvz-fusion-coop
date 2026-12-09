@@ -1,5 +1,7 @@
-"""A conveyor level together (27, 36 or 45): belt cards are dealt in turn. P2 plants a card with its own clicks,
-the two together never hold more than 13, P2 leaves and rejoins with the same cards, then the host goes on without it.
+"""A conveyor level together (27, 36 or 45) on one shared belt (owner 2026-12-05, commit 1bceb68): both players see
+the same cards and whoever uses one first takes it. P2 plants a card with its own clicks (it leaves both belts), the
+belt fills only to the game's own limit, P2 leaves and rejoins to the same belt, then the host goes on without it and
+keeps every card. (Until 2026-12-08 this test still expected the older design, cards dealt to the players in turn.)
 
   py -I tools/bot/scenarios/conveyor_2p.py [--level N] [--allow-others] [--min-free-gb N]
 """
@@ -19,7 +21,7 @@ import play_2p as play  # noqa: E402
 mir, lvl, base = play.mir, play.lvl, play.base
 COPIES = play.COPIES
 say, check, until, Failure = base.say, base.check, base.until, base.Failure
-base.STEPS = {1: "launch", 2: "conveyor level together", 3: "dealt in turn", 4: "friend plants", 5: "a full belt",
+base.STEPS = {1: "launch", 2: "conveyor level together", 3: "one shared belt", 4: "friend plants", 5: "a full belt",
               6: "leave and rejoin", 7: "continue without", 8: "leave"}
 
 
@@ -41,12 +43,13 @@ class Conveyor(play.Play):
         return next((v for k, v in d.items() if k != "0"), None)
 
     def belts_match(self, label):
+        """Both belts and the host's shared pool hold the same cards. Returns the host's belt."""
         def probe():
             d = self.deal()
-            h, f, mine, theirs = self.belt("P1"), self.belt("P2"), d.get("0") or [], self.friend(d) or []
-            ok = sorted(h) == sorted(mine) and sorted(f) == sorted(theirs)
-            return (None if ok else f"P1 {h} deal {mine}; P2 {f} deal {theirs}", (mine, theirs))
-        v, _ = until(f"{label}: both belts show their dealt cards", 10, probe)
+            h, f, pool, theirs = self.belt("P1"), self.belt("P2"), d.get("0") or [], self.friend(d)
+            ok = sorted(h) == sorted(f) == sorted(pool) and (theirs is None or sorted(theirs) == sorted(pool))
+            return (None if ok else f"P1 {h}; P2 {f}; pool {pool}; friend's view {theirs}", h)
+        v, _ = until(f"{label}: both belts show the same shared cards", 10, probe)
         return v
 
     def plant_friend_card(self, cols=(1, 2, 3, 4, 0)):
@@ -110,59 +113,61 @@ class Conveyor(play.Play):
         self.call("P1", "timescale", value=1.0)
 
         self.step(3)
-        until("two cards each", 40, lambda: (None if len(self.deal().get("0") or []) >= 2 and len(self.friend() or []) >= 2 else str(self.deal()), None))
-        mine, theirs = self.belts_match("start")
-        ids = sorted([i for i, _ in mine] + [i for i, _ in theirs])
-        say(f"      dealt: host {mine}; friend {theirs}")
-        check(abs(len(mine) - len(theirs)) <= 1, "the cards are shared evenly")
-        check(all(b - a == 2 for l in (mine, theirs) for (a, _), (b, _) in zip(l, l[1:])), "they alternate")
-        check(len(set(ids)) == len(ids), "no card is on two belts")
-        self.soft("shot", lambda: self.shots("dealt"))
+        until("three cards on the belt", 40, lambda: (None if len(self.belt("P1")) >= 3 else str(self.belt("P1")), None))
+        shared = self.belts_match("start")
+        ids = [i for i, _ in shared]
+        say(f"      shared belt: {shared}")
+        check(len(set(ids)) == len(ids), "no card twice on the belt")
+        self.soft("shot", lambda: self.shots("shared"))
 
         self.step(4)
         used, _ = self.plant_friend_card()
-        until("that card left P2's belt", 6, lambda: (None if used not in [i for i, _ in self.belt("P2")] and used not in [i for i, _ in self.friend()] else str(self.belt("P2")), None))
+        until("that card left both belts", 6, lambda: (None if all(used not in [i for i, _ in l] for l in (self.belt("P1"), self.belt("P2"), self.deal().get("0") or [])) else f"P1 {self.belt('P1')} P2 {self.belt('P2')}", None))
         self.belts_match("after planting")
         self.soft("shot", lambda: self.shots("planted"))
 
         self.step(5)
-        until("the team's belt is full", 90, lambda: (None if sum(len(v) for v in self.deal().values()) >= 13 else str(self.deal()), None))
+        # The game's own belt decides how many cards it holds (13, ConveyManager.CardUpdate): wait until it stops growing.
+        last, still = -1, 0
+        end = time.monotonic() + 120
         most = 0
-        for _ in range(8):
+        while time.monotonic() < end and still < 10:
             time.sleep(1.0)
-            most = max(most, sum(len(v) for v in self.deal().values()))
-        check(most == 13, f"never more than 13 together ({most})")
-        mine, theirs = self.belts_match("full")
-        check(len(mine) + len(theirs) == 13 and abs(len(mine) - len(theirs)) <= 2, f"13 shared ({len(mine)} + {len(theirs)})")
+            n = len(self.belt("P1"))
+            most = max(most, n)
+            still = still + 1 if n == last else 0
+            last = n
+        check(still >= 10, f"the belt stopped filling ({last} cards)")
+        check(most <= 13, f"never more than the game's 13 on the belt ({most})")
+        full = self.belts_match("full")
+        say(f"      full belt: {len(full)} cards")
         self.soft("shot", lambda: self.shots("full"))
 
         self.step(6)
-        before = self.friend()
+        before = sorted(self.belt("P1"))
         self.call("P2", "leave")
         until("P1 waits and pauses", 15, lambda: (lambda w: (None if w["for"] == ["Bob"] and w["timeScale"] == 0 else str(w), w))(self.waiting()))
-        check(self.friend() == before, "Bob's cards wait for him")
         time.sleep(3.0)
+        check(sorted(self.belt("P1")) == before, "the belt waits for Bob unchanged")
         self.join("P2")
         self.wait_level("P2 mirrors again", "P2", lambda v: (v.get("mirror") or {}).get("friendOn") and v.get("gameStatus") == "InGame", 90)
         until("P1 runs again", 15, lambda: (lambda w: (None if not w["for"] and w["timeScale"] > 0 else str(w), w))(self.waiting()))
-        _, theirs = self.belts_match("rejoined")
-        check([i for i, _ in theirs][:len(before)] == [i for i, _ in before], f"the same cards came back ({before} -> {theirs})")
+        back = sorted(self.belts_match("rejoined"))
+        check(all(c in back for c in before), f"Bob sees the same belt again ({before} -> {back})")
         self.soft("shot", lambda: self.shots("rejoined"))
         self.plant_friend_card(cols=(4, 5, 3, 2, 1, 0))   # not onto the first plant: that would fuse
 
         self.step(7)
-        gone = self.friend()
+        kept = [i for i, _ in self.belt("P1")]
         self.call("P2", "leave")
         until("P1 waits again", 15, lambda: (None if self.waiting()["for"] else "not waiting", None))
         self.call("P1", "continue-without")
         until("P1 runs again", 10, lambda: (lambda w: (None if not w["for"] and w["timeScale"] > 0 else str(w), w))(self.waiting()))
 
-        def moved():
-            d = self.deal()
+        def kept_all():
             have = [i for i, _ in self.belt("P1")]
-            ok = list(d) == ["0"] and all(i in have for i, _ in gone)
-            return (None if ok else f"deal {d}, P1 belt {have}", None)
-        until("Bob's cards are on the host's belt", 15, moved)
+            return (None if all(i in have for i in kept) else f"had {kept}, now {have}", None)
+        until("the host keeps every card on the belt", 15, kept_all)
         self.soft("shot", lambda: self.call("P1", "screenshot", path=os.path.join(self.out, "continued.png")))
         m = self.level("P1").get("mirror") or {}
         check(not m.get("hostMismatches"), f"no sync mismatch ({m.get('hostMismatches')})")

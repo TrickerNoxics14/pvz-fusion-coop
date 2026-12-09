@@ -13,7 +13,7 @@ namespace FusionMP.Core.Net
 
     public static class Protocol
     {
-        public const ushort Version = 14;
+        public const ushort Version = 15;   // 15: belt cards carry the host's spot
     }
 
     /// <summary>Malformed or hostile wire data (bad frame length, truncated or invalid message).</summary>

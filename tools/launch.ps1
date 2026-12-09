@@ -21,7 +21,7 @@ param(
     [double]$MinFreeGB = 13,
     # Before the 2nd and later copies, when free commit is the only failing gate: seconds to wait for it to recover.
     [int]$SettleSeconds = 90,
-    # Start even though other (non-game) processes hold more than 1 GB of working set. Without it such a process refuses the launch (exit 2).
+    # Start even though other (non-game) processes hold more than 1 GB of working set. ON by default (owner, 2026-12-06); -AllowOthers:$false makes such a process refuse the launch (exit 2).
     [switch]$AllowOthers,
     # Seconds to wait for each copy's bot pipe to answer `status` before launching the next copy.
     [int]$PipeWaitSeconds = 180,
@@ -31,6 +31,8 @@ param(
     [string]$OwnerSaveDir = (Join-Path $env:USERPROFILE 'AppData\LocalLow\LanPiaoPiao\PlantsVsZombiesRH')
 )
 $ErrorActionPreference = 'Stop'
+# Owner's order 2026-12-06: this gate is waived by default. Pass -AllowOthers:$false to bring it back. The free-commit gate and the foreign-game gate stay.
+if (-not $PSBoundParameters.ContainsKey('AllowOthers')) { $AllowOthers = [switch]$true }
 $PidFile  = Join-Path $Root 'pids.json'
 $SnapFile = Join-Path $Root 'launch-registry-snapshot.reg'
 $DirtyFlag = Join-Path $Root 'registry-dirty.flag'

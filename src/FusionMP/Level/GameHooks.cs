@@ -34,7 +34,21 @@ namespace FusionMP.Level
         /// <summary>The mod's Harmony instance (the friend logic blocks are patched and removed per session).</summary>
         public static HarmonyLib.Harmony? Harmony { get; private set; }
 
-        public static void Apply(HarmonyLib.Harmony h)
+        /// <summary>The multiplayer hooks still to install (start-up work 2026-12-08: they took ~1.6 s before the game could
+        /// show its main menu). They go in a slice per frame once the menu is up, in the same order as before; Host, Join
+        /// and the lobby install whatever is left first (<see cref="FinishLater"/>). Without a session every one of them
+        /// lets the game run as it would (hook review 2026-12-08), so a hook that is not in yet changes nothing.</summary>
+        static FusionMP.Core.Util.StepQueue? _later;
+        static readonly System.Diagnostics.Stopwatch _laterClock = System.Diagnostics.Stopwatch.StartNew();
+        static int _laterFrames;
+        const int LaterAfterFrames = 30;     // the menu has drawn (the probe hooks' frame-30 precedent, PlayProbe)
+        const long LaterBudgetMs = 16;       // per frame; one hook takes ~12-18 ms
+
+        /// <summary>Hooks not installed yet (0 once all are in).</summary>
+        public static int HooksPending => _later?.Units ?? 0;
+
+        /// <param name="later">Install the multiplayer hooks after the main menu shows (players); false = all now.</param>
+        public static void Apply(HarmonyLib.Harmony h, bool later = false)
         {
             Harmony = h;
             List<Hook> hooks;
@@ -52,14 +66,59 @@ namespace FusionMP.Level
                 if (!Patches.TryPatch(h, m, k.Name + " (level probe)", null, k.PerFrame ? postFrame : post)) _optionalFailed.Add(k.Name);
             }
             long probeMs = clock.ElapsedMilliseconds;
+            _probeCount = hooks.Count;
             ApplySaveBlocks(h);
             long saveMs = clock.ElapsedMilliseconds - probeMs;
-            try { ApplyBehaviour(h); }
-            catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "level behaviour hooks threw: " + ex); _failed.Add("(behaviour hooks)"); }
-            MpLog.I.Info(LogCat.PERF, $"hook timing: log-only {probeMs} ms ({hooks.Count}), save blocks {saveMs} ms, behaviour {clock.ElapsedMilliseconds - probeMs - saveMs} ms");
+            try { ApplyEarly(h, later); }
+            catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "early behaviour hooks threw: " + ex); _failed.Add("(early hooks)"); }
+            long earlyMs = clock.ElapsedMilliseconds - probeMs - saveMs;
+            // A unit that throws skips the rest of it, as the one try around all behaviour hooks did before.
+            _later = new FusionMP.Core.Util.StepQueue(() => _laterClock.ElapsedMilliseconds, (unit, ex) =>
+            {
+                MpLog.I.Error(LogCat.PATCH, "level " + unit + " hooks threw: " + ex);
+                _failed.Add("(" + unit + " hooks)");
+            });
+            // The game assembly's address map first, a few types a frame: the first exclusive hook needs it (NativeCode).
+            _later.Add("address map", NativeCode.MapSteps(typeof(Il2Cpp.Mouse).Assembly, 25));
+            _later.Add("behaviour", BehaviourSteps(h));
+            MpLog.I.Info(LogCat.PERF, $"hook timing: log-only {probeMs} ms ({hooks.Count}), save blocks {saveMs} ms, early behaviour {earlyMs} ms"
+                + (later ? "; the rest once the main menu shows" : ""));
+            if (!later) FinishLater("start-up");
+        }
+
+        static int _probeCount;
+        static bool _allFusionsEarly;
+
+        /// <summary>Every frame (FusionMPMod.OnUpdate): a slice of the hooks left, once the menu is up. Never while a join's
+        /// own per-session patches go in (LogicBlocks): Join installs these first.</summary>
+        public static void Frame()
+        {
+            var q = _later;
+            if (q == null || q.Done) return;
+            if (++_laterFrames < LaterAfterFrames || FusionMP.Mirror.LogicBlocks.Working) return;
+            q.Step(LaterBudgetMs);
+            if (q.Done) Installed(null);
+        }
+
+        /// <summary>Installs every hook still waiting, at once (Host, Join, the lobby, the bot). Main thread only.</summary>
+        public static void FinishLater(string why)
+        {
+            var q = _later;
+            if (q == null || q.Done) return;
+            MainThread.Assert("GameHooks.FinishLater");
+            long t0 = _laterClock.ElapsedMilliseconds;
+            int n = q.FinishNow();
+            if (why != "start-up") MpLog.I.Info(LogCat.PERF, $"hooks: {why} installed the last {n} at once in {_laterClock.ElapsedMilliseconds - t0} ms");
+            if (q.Done) Installed(why);
+        }
+
+        static void Installed(string? forcedBy)
+        {
+            var q = _later!;
+            MpLog.I.Info(LogCat.PERF, $"hooks: all in after {q.BusyMs} ms of work over {q.Slices} frame(s), {q.StepsRun} steps, longest frame {q.LongestSliceMs} ms" + (forcedBy != null ? ", finished by " + forcedBy : ""));
             MpLog.I.Info(LogCat.PATCH, $"level hooks: required {_required.Count - _failed.Count}/{_required.Count} applied"
                 + (_failed.Count > 0 ? "; failed: " + string.Join(", ", _failed) : "")
-                + $"; probe {hooks.Count - _optionalFailed.Count}/{hooks.Count}" + (_optionalFailed.Count > 0 ? " (failed: " + string.Join(", ", _optionalFailed) + ")" : ""));
+                + $"; probe {_probeCount - _optionalFailed.Count}/{_probeCount}" + (_optionalFailed.Count > 0 ? " (failed: " + string.Join(", ", _optionalFailed) + ")" : ""));
         }
 
         static MethodBase? Lookup(Type t, string method, Type[]? args, string name)
@@ -85,46 +144,57 @@ namespace FusionMP.Level
 
         // ---------------------------------------------------------------- level behaviour (Tasks 8 and 9)
 
+        /// <summary>At start-up, before the menu: hooks that act without a session too (hook review 2026-12-08). All fusions
+        /// is a single-player option; the other three keep Fusion+ / CustomizeLib from crashing and load its bundles fast.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static void ApplyBehaviour(HarmonyLib.Harmony h)
+        static void ApplyEarly(HarmonyLib.Harmony h, bool later)
         {
-            Required1(h, typeof(Il2Cpp.UIMgr), "EnterGame", null, "level enter", nameof(EnterGamePre), null);
-            Required1(h, typeof(Il2Cpp.InitZombieList), "InitZombie", null, "wave list", null, nameof(InitZombiePost));
-            Required1(h, typeof(Il2Cpp.InitBoard), "InitZombieFromList", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal));
-            Required1(h, typeof(Il2Cpp.Board), "SetGrave", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal));
-            Required1(h, typeof(Il2Cpp.Board), "SetFreezedPlant", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal));
-            Required1(h, typeof(Il2Cpp.ScaryPotManager), "SetPots", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal));
-            Required1(h, typeof(Il2Cpp.StartGameBtn), "OnMouseUp", null, "Let's Rock", nameof(LetsRockPre), null);
-            Required1(h, typeof(Il2Cpp.InGameUI), "AddCardToBank", null, "taken plants", nameof(AddCardPre), null);
-            Required1(h, typeof(Il2Cpp.InGameUI), "RemoveCardFromBank", null, "ready lock", nameof(RemoveCardPre), null);
-            Required1(h, typeof(Il2Cpp.UIMgr), "EnterMainMenu", null, "level end", null, nameof(MainMenuPost));
-            Required1(h, typeof(Il2Cpp.UIMgr), "BackToMenu", null, "level end", null, nameof(BackToMenuPost));
-            Required1(h, typeof(Il2Cpp.UIMgr), "EnterLoseMenu", null, "level end", null, nameof(LoseMenuPost));
-            Required1(h, typeof(Il2Cpp.PrizeMgr), "Clicked", null, "level won", nameof(PrizePre), null);
-            // Joiner (Task 9): no own pre-select, View Lawn off while ready, and a frozen lawn after Let's Rock.
-            Required1(h, typeof(Il2Cpp.InitBoard), "PreSelectCard", null, "joiner pre-select", nameof(PreSelectPre), null);
-            Required1(h, typeof(Il2Cpp.InitBoard), "LookLawn", null, "joiner view lawn", nameof(LookLawnPre), null);
-            Required1(h, typeof(Il2Cpp.Board), "Update", null, "joiner frozen", nameof(FrozenPre), null);
-            Required1(h, typeof(Il2Cpp.Mouse), "Update", null, "joiner frozen", nameof(MouseFrozenPre), null);
-            Required1(h, typeof(Il2Cpp.InGameUI), "PauseGame", null, "joiner frozen", nameof(FrozenPre), null);
-            Required1(h, typeof(Il2Cpp.InGameBtn), "SpeedTrigger", null, "joiner frozen", nameof(FrozenPre), null);
-            Required1(h, typeof(Il2Cpp.SlowTrigger), "TriggerSlow", null, "joiner frozen", nameof(FrozenPre), null);
-            // Stage 3a: the host's mirror capture (spawn and remove hooks).
-            FusionMP.Mirror.HostCapture.Apply(h, name => { _required.Add(name); _failed.Add(name); });
-            FusionMP.Mirror.HostVisuals.Apply(h, name => { _required.Add(name); _failed.Add(name); });
-            // Stage 3b: the friend's clicks become requests. A failure here only keeps friends watching (FriendPlay.HooksOk),
-            // so it is logged, not a reason to refuse a session.
-            FusionMP.Play.FriendPlay.Apply(h, name => _optionalFailed.Add(name));
-            FusionMP.Play.HostBelt.Apply(h, name => _optionalFailed.Add(name));
-            FusionMP.Play.AllFusions.Apply(h, name => _optionalFailed.Add(name));
-            GiftShare.Apply(h, name => _optionalFailed.Add(name));
-            PlantPool.Apply(h, name => _optionalFailed.Add(name));
-            FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name));
-            FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name));
-            FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name));
+            // Off (the default): it waits with the rest, and switching it on in the settings installs them (SettingsEntry).
+            _allFusionsEarly = !later || Prefs.AllFusions;
+            if (_allFusionsEarly) FusionMP.Play.AllFusions.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Compat.FusionPlusReload.Apply(h);
             FusionMP.Compat.BundleCache.Apply(h);
             FusionMP.Compat.ConsoleGuard.Apply(h);
+        }
+
+        /// <summary>The multiplayer hooks, one install per step (see <see cref="_later"/>). Order as before.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static IEnumerable<bool> BehaviourSteps(HarmonyLib.Harmony h)
+        {
+            Required1(h, typeof(Il2Cpp.UIMgr), "EnterGame", null, "level enter", nameof(EnterGamePre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InitZombieList), "InitZombie", null, "wave list", null, nameof(InitZombiePost)); yield return true;
+            Required1(h, typeof(Il2Cpp.InitBoard), "InitZombieFromList", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
+            Required1(h, typeof(Il2Cpp.Board), "SetGrave", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
+            Required1(h, typeof(Il2Cpp.Board), "SetFreezedPlant", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
+            Required1(h, typeof(Il2Cpp.ScaryPotManager), "SetPots", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
+            Required1(h, typeof(Il2Cpp.StartGameBtn), "OnMouseUp", null, "Let's Rock", nameof(LetsRockPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InGameUI), "AddCardToBank", null, "taken plants", nameof(AddCardPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InGameUI), "RemoveCardFromBank", null, "ready lock", nameof(RemoveCardPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.UIMgr), "EnterMainMenu", null, "level end", null, nameof(MainMenuPost)); yield return true;
+            Required1(h, typeof(Il2Cpp.UIMgr), "BackToMenu", null, "level end", null, nameof(BackToMenuPost)); yield return true;
+            Required1(h, typeof(Il2Cpp.UIMgr), "EnterLoseMenu", null, "level end", null, nameof(LoseMenuPost)); yield return true;
+            Required1(h, typeof(Il2Cpp.PrizeMgr), "Clicked", null, "level won", nameof(PrizePre), null); yield return true;
+            // Joiner (Task 9): no own pre-select, View Lawn off while ready, and a frozen lawn after Let's Rock.
+            Required1(h, typeof(Il2Cpp.InitBoard), "PreSelectCard", null, "joiner pre-select", nameof(PreSelectPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InitBoard), "LookLawn", null, "joiner view lawn", nameof(LookLawnPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.Board), "Update", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.Mouse), "Update", null, "joiner frozen", nameof(MouseFrozenPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InGameUI), "PauseGame", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InGameBtn), "SpeedTrigger", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.SlowTrigger), "TriggerSlow", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            // Stage 3a: the host's mirror capture (spawn and remove hooks).
+            foreach (var step in FusionMP.Mirror.HostCapture.Steps(h, name => { _required.Add(name); _failed.Add(name); })) yield return step;
+            foreach (var step in FusionMP.Mirror.HostVisuals.Steps(h, name => { _required.Add(name); _failed.Add(name); })) yield return step;
+            // Stage 3b: the friend's clicks become requests. A failure here only keeps friends watching (FriendPlay.HooksOk),
+            // so it is logged, not a reason to refuse a session.
+            foreach (var step in FusionMP.Play.FriendPlay.Steps(h, name => _optionalFailed.Add(name))) yield return step;
+            FusionMP.Play.HostBelt.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            if (!_allFusionsEarly) { FusionMP.Play.AllFusions.Apply(h, name => _optionalFailed.Add(name)); yield return true; }
+            GiftShare.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            PlantPool.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name)); yield return true;
         }
 
         static void Guard(string where, Action a)

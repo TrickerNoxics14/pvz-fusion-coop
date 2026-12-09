@@ -83,11 +83,52 @@ namespace FusionMP
             var asm = m.DeclaringType.Assembly;
             if (!_byAddress.TryGetValue(asm, out var map))
             {
-                map = new System.Collections.Generic.Dictionary<IntPtr, System.Collections.Generic.List<string>>();
-                Type[] types;
-                try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException ex) { types = ex.Types.Where(t => t != null).ToArray()!; }
-                foreach (var t in types)
+                Builder(asm).Advance(int.MaxValue);   // finishes a map started a slice at a time (MapSteps)
+                map = _byAddress[asm];
+            }
+            string self = m.DeclaringType.Name + "." + m.Name;
+            return map.TryGetValue(a, out var all) ? all.Where(n => n != self).ToList() : none;
+        }
+
+        /// <summary>Builds the address map of <paramref name="asm"/> a few types per step (start-up work 2026-12-08: the game
+        /// assembly's map took ~0.47 s in one go, before the main menu). <see cref="SharedWith"/> finishes it when it is
+        /// asked first. Main thread only: reading a method's address runs its class's Il2Cpp set-up.</summary>
+        public static System.Collections.Generic.IEnumerable<bool> MapSteps(Assembly asm, int typesPerStep)
+        {
+            while (!_byAddress.ContainsKey(asm))
+            {
+                if (Builder(asm).Advance(typesPerStep)) yield break;
+                yield return true;
+            }
+        }
+
+        static readonly System.Collections.Generic.Dictionary<Assembly, MapBuilder> _builders = new System.Collections.Generic.Dictionary<Assembly, MapBuilder>();
+
+        static MapBuilder Builder(Assembly asm)
+        {
+            if (!_builders.TryGetValue(asm, out var b)) _builders[asm] = b = new MapBuilder(asm);
+            return b;
+        }
+
+        sealed class MapBuilder
+        {
+            readonly Assembly _asm;
+            readonly System.Collections.Generic.Dictionary<IntPtr, System.Collections.Generic.List<string>> _map = new System.Collections.Generic.Dictionary<IntPtr, System.Collections.Generic.List<string>>();
+            Type[]? _types;
+            int _next;
+
+            public MapBuilder(Assembly asm) { _asm = asm; }
+
+            /// <summary>Scans up to <paramref name="count"/> more types. True when the map is complete (it is then stored).</summary>
+            public bool Advance(int count)
+            {
+                if (_types == null)
                 {
+                    try { _types = _asm.GetTypes(); } catch (ReflectionTypeLoadException ex) { _types = ex.Types.Where(t => t != null).ToArray()!; }
+                }
+                for (int k = 0; k < count && _next < _types.Length; k++)
+                {
+                    var t = _types[_next++];
                     if (t == null) continue;
                     MethodInfo[] ms;
                     try { ms = t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); } catch { continue; }
@@ -96,14 +137,15 @@ namespace FusionMP
                         if (x.IsAbstract || x.ContainsGenericParameters) continue;
                         IntPtr xa = Address(x);
                         if (xa == IntPtr.Zero) continue;
-                        if (!map.TryGetValue(xa, out var l)) map[xa] = l = new System.Collections.Generic.List<string>();
+                        if (!_map.TryGetValue(xa, out var l)) _map[xa] = l = new System.Collections.Generic.List<string>();
                         l.Add(t.Name + "." + x.Name);
                     }
                 }
-                _byAddress[asm] = map;
+                if (_next < _types.Length) return false;
+                _byAddress[_asm] = _map;
+                _builders.Remove(_asm);
+                return true;
             }
-            string self = m.DeclaringType.Name + "." + m.Name;
-            return map.TryGetValue(a, out var all) ? all.Where(n => n != self).ToList() : none;
         }
 
         /// <summary>

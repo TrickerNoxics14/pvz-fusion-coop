@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\FusionMP.Core\FusionMP.Core.csproj" />
+    <Compile Include="..\..\src\FloatingPot\Rules\*.cs" LinkBase="FloatingPot" />
   </ItemGroup>
 </Project>

@@ -11,8 +11,10 @@
   <ItemGroup>
     <Compile Include="..\FusionMP.Core\Update\Updater.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Update\LauncherUpdate.cs" LinkBase="Core" />
+    <Compile Include="../FusionMP.Core/Update/AddOn.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Update/GameManifest.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Launch\GameInstall.cs" LinkBase="Core" />
+    <Compile Include="../FusionMP.Core/IO/FileHashCache.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Updater\PublicKey.cs" LinkBase="Core" />
   </ItemGroup>
   <!-- The updater plugin travels inside the launcher: build it first. -->

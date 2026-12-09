@@ -42,8 +42,9 @@ namespace FusionMP.Core.Update
             if (rel.StartsWith(gen + "Cpp2IL/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(gen + "UnityDependencies/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(gen + "Il2CppInterop/", StringComparison.OrdinalIgnoreCase)
                 || rel.Equals(gen + "Config.cfg", StringComparison.OrdinalIgnoreCase)) return true;
             if (rel.Equals("FusionMP-4.2.txt", StringComparison.OrdinalIgnoreCase) || rel.Equals("Plugins/FusionMP.Updater.dll", StringComparison.OrdinalIgnoreCase)) return true;
-            string mod = "Mods/" + Updater.Dll;
-            return rel.Equals(mod, StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".old", StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".new", StringComparison.OrdinalIgnoreCase);
+            foreach (var mod in new[] { "Mods/" + Updater.Dll, "Mods/" + AddOn.Dll })   // the mod and the launcher's add-on, with their updates
+                if (rel.Equals(mod, StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".old", StringComparison.OrdinalIgnoreCase) || rel.Equals(mod + ".new", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         static bool IsProgram(string rel) => ProgramExtensions.Contains(Path.GetExtension(rel).ToLowerInvariant());
@@ -102,17 +103,34 @@ namespace FusionMP.Core.Update
         }
 
         /// <summary>Compares a game folder (the one that holds PlantsVsZombiesRH.exe) with the list.</summary>
-        public GameCheck Check(string root, Action<int, int>? progress = null)
+        /// <param name="cache">Remembered hashes: unchanged files are not opened again, the rest are read on several
+        /// threads (performance work 2026-12-08: the whole game cold took 9-18 s).</param>
+        public GameCheck Check(string root, Action<int, int>? progress = null, IO.FileHashCache? cache = null)
         {
             var changed = new List<string>(); var missing = new List<string>(); var unknown = new List<string>();
-            int n = 0;
-            foreach (var (rel, hash) in Files)
+            if (cache != null)
             {
-                progress?.Invoke(++n, Files.Count);
-                string path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(path)) { missing.Add(rel); continue; }
-                try { if (HashFile(path) != hash) changed.Add(rel); }
-                catch (Exception) { changed.Add(rel); }   // unreadable: not shown to be the original
+                var present = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var (rel, _) in Files)
+                {
+                    string path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(path)) present[rel] = path; else missing.Add(rel);
+                }
+                var got = cache.HashAll(present.Values, 4, progress);
+                foreach (var (rel, path) in present)
+                    if (!got.TryGetValue(path, out var h) || h != Files[rel]) changed.Add(rel);   // unreadable: not shown to be the original
+            }
+            else
+            {
+                int n = 0;
+                foreach (var (rel, hash) in Files)
+                {
+                    progress?.Invoke(++n, Files.Count);
+                    string path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(path)) { missing.Add(rel); continue; }
+                    try { if (HashFile(path) != hash) changed.Add(rel); }
+                    catch (Exception) { changed.Add(rel); }   // unreadable: not shown to be the original
+                }
             }
             foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             {

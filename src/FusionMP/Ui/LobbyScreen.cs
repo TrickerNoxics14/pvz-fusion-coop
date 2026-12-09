@@ -121,6 +121,8 @@ namespace FusionMP.Ui
         public static void Open()
         {
             if (_open) return;
+            // Host and Join would install them anyway: done here, the click on them does not wait (start-up work 2026-12-08).
+            FusionMP.Level.GameHooks.FinishLater("the lobby");
             _lastResult = null; _confirm = null;
             F.Name = LobbyLogic.PrefillName(Prefs.Name, GameInfo.PlayerNameFromSave());
             F.HostPort = Prefs.Port.ToString();

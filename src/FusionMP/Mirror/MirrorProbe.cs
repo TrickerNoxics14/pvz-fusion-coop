@@ -18,6 +18,58 @@ namespace FusionMP.Mirror
     /// </summary>
     public static class MirrorProbe
     {
+        /// <summary>Test copies: what each mirrored object looks like on this screen, by the shared id: world position,
+        /// local position, scale, rotation and draw order (the lowest and highest sorting order of its sprites), so a
+        /// host and a friend can be compared object by object.</summary>
+        public static List<Dictionary<string, object?>> Positions()
+        {
+            var list = new List<Dictionary<string, object?>>();
+            var src = Net.Host != null ? HostCapture.Objects() : FriendMirror.Objects();
+            foreach (var (id, kind, obj) in src)
+            {
+                try
+                {
+                    var c = (Component)(object)obj;
+                    if (c == null) continue;
+                    var t = c.transform; var p = t.position; var l = t.localPosition; var s = t.lossyScale;
+                    int lo = int.MaxValue, hi = int.MinValue, n = 0; string layer = "";
+                    var rs = c.GetComponentsInChildren<SpriteRenderer>(false);
+                    if (rs != null) foreach (var r in rs) { if (r == null || !r.enabled) continue; n++; lo = Math.Min(lo, r.sortingOrder); hi = Math.Max(hi, r.sortingOrder); if (layer == "") layer = r.sortingLayerName; }
+                    int type = obj switch { Plant pl => (int)pl.thePlantType, Zombie z => (int)z.theZombieType, Bullet b => (int)b.theBulletType, _ => 0 };
+                    int row = obj switch { Plant pl => pl.thePlantRow, Zombie z => z.theZombieRow, _ => -1 }, col = obj is Plant pc ? pc.thePlantColumn : -1;
+                    list.Add(new Dictionary<string, object?>
+                    {
+                        ["id"] = id, ["kind"] = kind.ToString(), ["type"] = type, ["row"] = row, ["col"] = col,
+                        ["x"] = Math.Round(p.x, 3), ["y"] = Math.Round(p.y, 3), ["z"] = Math.Round(p.z, 3),
+                        ["lx"] = Math.Round(l.x, 3), ["ly"] = Math.Round(l.y, 3), ["sx"] = Math.Round(s.x, 3), ["sy"] = Math.Round(s.y, 3),
+                        ["rot"] = Math.Round(t.eulerAngles.z, 1), ["parent"] = t.parent != null ? t.parent.name : "",
+                        ["sprites"] = n, ["orderLo"] = n > 0 ? lo : 0, ["orderHi"] = n > 0 ? hi : 0, ["layer"] = layer,
+                        ["active"] = c.gameObject.activeInHierarchy,
+                    });
+                }
+                catch (Exception ex) { list.Add(new Dictionary<string, object?> { ["id"] = id, ["error"] = ex.Message }); }
+            }
+            return list;
+        }
+
+        /// <summary>Test copies: lawn objects on this screen that no mirrored id stands for (a friend's own extras).</summary>
+        public static List<Dictionary<string, object?>> Strays()
+        {
+            var known = new HashSet<IntPtr>((Net.Host != null ? HostCapture.Objects() : FriendMirror.Objects()).Select(o => o.Obj.Pointer));
+            var r = new List<Dictionary<string, object?>>();
+            void Add(Component c, string kind, int type, int row, int col)
+            {
+                if (c == null || known.Contains(c.Pointer) || !c.gameObject.activeInHierarchy) return;
+                var p = c.transform.position;
+                r.Add(new Dictionary<string, object?> { ["kind"] = kind, ["type"] = type, ["row"] = row, ["col"] = col, ["x"] = Math.Round(p.x, 3), ["y"] = Math.Round(p.y, 3), ["name"] = c.gameObject.name });
+            }
+            foreach (var p in UnityEngine.Object.FindObjectsOfType<Plant>()) Add(p, "Plant", (int)p.thePlantType, p.thePlantRow, p.thePlantColumn);
+            foreach (var z in UnityEngine.Object.FindObjectsOfType<Zombie>()) Add(z, "Zombie", (int)z.theZombieType, z.theZombieRow, -1);
+            foreach (var g in UnityEngine.Object.FindObjectsOfType<GridItem>()) Add(g, "GridItem", (int)g.theItemType, g.theItemRow, g.theItemColumn);
+            foreach (var m in UnityEngine.Object.FindObjectsOfType<Mower>()) Add(m, "Mower", (int)m.theMowerType, m.theMowerRow, -1);
+            return r;
+        }
+
         static readonly Dictionary<string, int> _calls = new Dictionary<string, int>();
         static int _depth;
         const int LogFirst = 60;

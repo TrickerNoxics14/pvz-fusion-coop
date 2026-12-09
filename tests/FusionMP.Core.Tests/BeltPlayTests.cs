@@ -23,6 +23,19 @@ namespace FusionMP.Core.Tests
             try { MessageCodec.ToPayload(tooMany); Check.True(false, "14 cards written"); } catch (ArgumentException) { }   // writers refuse what readers refuse
         }
 
+        [Test]
+        public static void BeltState_CarriesWhereEachCardSitsOnTheHostsBelt()
+        {
+            // A friend who joins mid-level puts its cards where the host's are instead of sliding them in from the start
+            // (position audit 2026-12-08: up to 7 units off for ~15 s). NaN = the host has no spot for that card.
+            var s = new BeltState(3, new[] { new BeltCard(7, 13), new BeltCard(8, 13) }) { Xs = new[] { -6.25f, float.NaN } };
+            var back = (BeltState)RoundTrip(s);
+            Check.Equal(2, back.Xs.Length);
+            Check.True(back.Xs[0] == -6.25f && float.IsNaN(back.Xs[1]), "spots " + string.Join(",", back.Xs));
+            var none = (BeltState)RoundTrip(new BeltState(3, new[] { new BeltCard(7, 13) }));
+            Check.True(none.Xs.Length == 1 && float.IsNaN(none.Xs[0]), "no spots sent: NaN for each card");
+        }
+
         sealed class Lawn : IPlayBoard
         {
             public readonly List<string> Placed = new List<string>();

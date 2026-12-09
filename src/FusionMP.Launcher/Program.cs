@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using FusionMP.Core.IO;
 using FusionMP.Core.Launch;
 using FusionMP.Core.Update;
 using Mod = FusionMP.Core.Update.Updater;
@@ -33,6 +34,7 @@ namespace FusionMP.Launcher
     sealed class LauncherForm : Form
     {
         const string Releases = "https://github.com/TrickerNoxics14/pvz-fusion-coop/releases/download/fusion-4.2/";
+        static string HashStore => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FusionMP-Launcher-42", "file-hashes.txt");
         static string SettingsFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FusionMP-Launcher-42", "folder.txt");
 
         readonly Label _folder = new Label { AutoSize = false, Height = 40, Dock = DockStyle.Top, TextAlign = ContentAlignment.MiddleCenter };
@@ -95,7 +97,15 @@ namespace FusionMP.Launcher
             catch (Exception) { return "Could not check the game files (no connection)."; }
             if (list == null) return "Could not check the game files (the list could not be trusted).";
             var progress = new Progress<(int, int)>(p => _status.Text = $"Checking the game files... {p.Item1 * 100 / Math.Max(1, p.Item2)}%");
-            var found = await Task.Run(() => list.Check(root, (done, all) => ((IProgress<(int, int)>)progress).Report((done, all))));
+            // Remembered hashes: an unchanged game is not read again (cold, with Windows Defender scanning each file, the
+            // 848 MB took 9-18 s on every launcher start; performance work 2026-12-08).
+            var found = await Task.Run(() =>
+            {
+                var cache = new FileHashCache(HashStore);
+                var r = list.Check(root, (done, all) => ((IProgress<(int, int)>)progress).Report((done, all)), cache);
+                cache.Save();
+                return r;
+            });
             _check = found;
             if (!found.Safe)
             {
@@ -295,6 +305,9 @@ namespace FusionMP.Launcher
             if (GameRunning()) { Show("Close the game first."); return; }
             Busy(true);
             string said = await InstallAuthorMods();
+            // The Floating Pot waits for Fusion+, so it follows here (not when a mod update is waiting: that keeps versions matched).
+            string mods = GameInstall.ModsDir(_game), dll = Path.Combine(mods, Mod.Dll);
+            if (File.Exists(dll) && !GameRunning() && await Task.Run(() => ModIsCurrent(dll))) said += await AddPot(_game);
             string checkedFiles = "";
             try { checkedFiles = await VerifyGame(); } catch (Exception) { }
             Busy(false);
@@ -373,6 +386,22 @@ namespace FusionMP.Launcher
             Show(mods + "\n" + _status.Text + "\nThe first start takes a few minutes: the game builds some files itself.");
         }
 
+        /// <summary>The Floating Pot comes with the game (owner 2026-12-09): the owner's signed file goes in with downloads,
+        /// updates and "Get Fusion+", because co-op needs everyone on the same mods. Returns what to add to the status.</summary>
+        async Task<string> AddPot(string root)
+        {
+            if (!File.Exists(Path.Combine(GameInstall.ModsDir(root), Mod.Dll))) return "";
+            _status.Text = "Checking the Floating Pot...";
+            var pot = await Task.Run(() => AddOn.Install(GameInstall.ModsDir(root), FusionMP.Updater.PublicKey.Pem, Fetch));
+            return pot switch
+            {
+                AddOnResult.Installed => " Floating Pot added.",
+                AddOnResult.Refused => " The Floating Pot could not be trusted, so it was not changed.",
+                AddOnResult.Unavailable => " Could not get the Floating Pot.",
+                _ => "",   // already there, or waiting for Fusion+
+            };
+        }
+
         async Task CheckForUpdates()
         {
             // The launcher itself first (also when there is no game yet), by hand, so a failed check at start can be tried again.
@@ -386,6 +415,7 @@ namespace FusionMP.Launcher
             _status.Text = "Checking for updates...";
             string root = _game, log = "";
             string result;
+            UpdateResult? mod = null;
             try
             {
                 using (var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("FusionMP.Updater.dll")!)
@@ -397,6 +427,7 @@ namespace FusionMP.Launcher
                 var r = await Task.Run(() => Mod.Run(GameInstall.ModsDir(root), FusionMP.Updater.PublicKey.Pem, Fetch,
                     _ => (bool)Invoke(new Func<bool>(() => MessageBox.Show(this, "A new version is ready. Update now?\nEveryone playing together needs the same version.",
                         "Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes && !GameRunning())), line => log = line));   // started meanwhile: not now
+                mod = r;
                 result = r switch
                 {
                     UpdateResult.UpToDate => "You have the newest version.",
@@ -407,10 +438,17 @@ namespace FusionMP.Launcher
                 };
             }
             catch (Exception ex) { result = "Could not update: " + ex.Message; }
+            if (mod is { } m && AddOn.MayAdd(m, GameRunning())) result += await AddPot(root);
             _status.Text = result;
             string checkedFiles = await VerifyGame();
             Busy(false);
             Show(checkedFiles.Length == 0 ? result : result + "\n" + checkedFiles);
+        }
+
+        static bool ModIsCurrent(string dll)
+        {
+            try { var m = UpdateManifest.Read(Fetch(Mod.Manifest), FusionMP.Updater.PublicKey.Pem); return m != null && m.Build <= Mod.BuildOf(dll); }
+            catch (Exception) { return false; }
         }
 
         static byte[] Fetch(string name)

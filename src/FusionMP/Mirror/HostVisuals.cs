@@ -23,7 +23,7 @@ namespace FusionMP.Mirror
     public static class HostVisuals
     {
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void Apply(HarmonyLib.Harmony h, Action<string> fail)
+        internal static IEnumerable<bool> Steps(HarmonyLib.Harmony h, Action<string> fail)
         {
             void Hook(Type t, string m, Type[]? args, string post)
             {
@@ -35,23 +35,23 @@ namespace FusionMP.Mirror
                 if (!Patches.TryPatch(h, target, name, null, hm)) fail(name);
             }
             var A = typeof(Animator);
-            Hook(A, "SetTrigger", new[] { typeof(string) }, nameof(TriggerS));
-            Hook(A, "SetTrigger", new[] { typeof(int) }, nameof(TriggerI));
-            Hook(A, "SetBool", new[] { typeof(string), typeof(bool) }, nameof(BoolS));
-            Hook(A, "SetBool", new[] { typeof(int), typeof(bool) }, nameof(BoolI));
-            Hook(A, "SetFloat", new[] { typeof(string), typeof(float) }, nameof(FloatS));
-            Hook(A, "SetFloat", new[] { typeof(int), typeof(float) }, nameof(FloatI));
-            Hook(A, "SetInteger", new[] { typeof(string), typeof(int) }, nameof(IntS));
-            Hook(A, "SetInteger", new[] { typeof(int), typeof(int) }, nameof(IntI));
-            Hook(A, "set_speed", null, nameof(Speed));
-            Hook(typeof(Zombie), "TakeDamage", null, nameof(ZombieHit));
-            Hook(typeof(Plant), "FlashOnce", null, nameof(PlantFlash));
-            Hook(typeof(ParticleManager), "SetParticle", null, nameof(Particle));
-            Hook(typeof(NumberPopManager), "SetPopUp", null, nameof(Pop));
+            Hook(A, "SetTrigger", new[] { typeof(string) }, nameof(TriggerS)); yield return true;
+            Hook(A, "SetTrigger", new[] { typeof(int) }, nameof(TriggerI)); yield return true;
+            Hook(A, "SetBool", new[] { typeof(string), typeof(bool) }, nameof(BoolS)); yield return true;
+            Hook(A, "SetBool", new[] { typeof(int), typeof(bool) }, nameof(BoolI)); yield return true;
+            Hook(A, "SetFloat", new[] { typeof(string), typeof(float) }, nameof(FloatS)); yield return true;
+            Hook(A, "SetFloat", new[] { typeof(int), typeof(float) }, nameof(FloatI)); yield return true;
+            Hook(A, "SetInteger", new[] { typeof(string), typeof(int) }, nameof(IntS)); yield return true;
+            Hook(A, "SetInteger", new[] { typeof(int), typeof(int) }, nameof(IntI)); yield return true;
+            Hook(A, "set_speed", null, nameof(Speed)); yield return true;
+            Hook(typeof(Zombie), "TakeDamage", null, nameof(ZombieHit)); yield return true;
+            Hook(typeof(Plant), "FlashOnce", null, nameof(PlantFlash)); yield return true;
+            Hook(typeof(ParticleManager), "SetParticle", null, nameof(Particle)); yield return true;
+            Hook(typeof(NumberPopManager), "SetPopUp", null, nameof(Pop)); yield return true;
             // Status effects: a friend's lawn never ticks, so both the start and the end come from the host.
-            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Zombie), typeof(EffectType), typeof(float), typeof(float) }, nameof(ZombieEffect));
-            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Plant), typeof(EffectType), typeof(float), typeof(float) }, nameof(PlantEffect));
-            Hook(typeof(GameAPP), "PlaySound", new[] { typeof(int), typeof(float), typeof(float) }, nameof(Sound));
+            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Zombie), typeof(EffectType), typeof(float), typeof(float) }, nameof(ZombieEffect)); yield return true;
+            Hook(typeof(EffectManager), "SetEffect", new[] { typeof(Plant), typeof(EffectType), typeof(float), typeof(float) }, nameof(PlantEffect)); yield return true;
+            Hook(typeof(GameAPP), "PlaySound", new[] { typeof(int), typeof(float), typeof(float) }, nameof(Sound)); yield return true;
         }
 
         // The game sets some parameters every frame with the same value (first visuals pass: 653 103 events in one level):

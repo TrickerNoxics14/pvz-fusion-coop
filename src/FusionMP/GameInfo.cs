@@ -39,7 +39,11 @@ namespace FusionMP
         {
             try
             {
-                Build = BuildHash.Compute(GameDir);
+                // Remembered hashes: GameAssembly.dll and the 208 MB Fusion+ DLL are not read again while unchanged
+                // (performance work 2026-12-08).
+                var cache = new FusionMP.Core.IO.FileHashCache(System.IO.Path.Combine(GameDir, "UserData", "FusionMP", "file-hashes.txt"));
+                Build = BuildHash.Compute(GameDir, cache);
+                cache.Save();
                 BuildOk = true;
                 MpLog.I.Info(LogCat.SYNC, "build hash " + Build.Hash + " (" + Build.Files.Length + " files)");
             }

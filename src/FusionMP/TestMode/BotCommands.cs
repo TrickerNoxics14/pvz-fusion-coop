@@ -119,6 +119,17 @@ namespace FusionMP.TestMode
                     string path = Str(args, "path") ?? throw new BotError("click needs path");
                     return OnMain(() => (object?)UiClick.Run(path));
                 }
+                case "send-message":   // test copies: Unity's SendMessage(method) on the object at a dump-ui path (a mod's own button that reads the raw mouse)
+                {
+                    string path = Str(args, "path") ?? throw new BotError("send-message needs path");
+                    string method = Str(args, "method") ?? throw new BotError("send-message needs method");
+                    return OnMain(() =>
+                    {
+                        var go = UiClick.Find(path) ?? throw new BotError("no object at " + path);
+                        go.SendMessage(method, UnityEngine.SendMessageOptions.RequireReceiver);
+                        return (object?)new Dictionary<string, object?> { ["path"] = path, ["method"] = method };
+                    });
+                }
                 case "lobby-open": return OnMain(() => { LobbyScreen.Open(); return (object?)Status(); });
                 case "lobby-close": return OnMain(() => { LobbyScreen.Close(); return (object?)Status(); });
                 case "lobby-set":
@@ -134,7 +145,11 @@ namespace FusionMP.TestMode
                     return OnMain(() => { foreach (var (k, v) in kv) LobbyScreen.SetField(k, v); return (object?)Status(); });
                 }
                 case "hooks":
-                    return new Dictionary<string, object?> { ["fired"] = FusionMP.Level.GameHooks.Fired, ["failed"] = FusionMP.Level.GameHooks.Failed };
+                    return OnMain(() =>
+                    {
+                        FusionMP.Level.GameHooks.FinishLater("the bot");
+                        return (object?)new Dictionary<string, object?> { ["fired"] = FusionMP.Level.GameHooks.Fired, ["failed"] = FusionMP.Level.GameHooks.Failed };
+                    });
                 case "level-info": return OnMain(() => (object?)FusionMP.Level.GameCalls.ReadLevelInfo());
                 case "enter-level":
                 {
@@ -306,6 +321,7 @@ namespace FusionMP.TestMode
                 }
                 case "level": return OnMain(() => (object?)BotLevel.Status());
                 case "lawn": return OnMain(() => (object?)FusionMP.Mirror.MirrorProbe.Lawn());
+                case "positions": return OnMain(() => (object?)new Dictionary<string, object?> { ["objects"] = FusionMP.Mirror.MirrorProbe.Positions(), ["strays"] = FusionMP.Mirror.MirrorProbe.Strays() });
                 case "bank": return OnMain(() => (object?)FusionMP.Play.PlayProbe.Bank());
                 case "belt":
                 {
@@ -330,6 +346,19 @@ namespace FusionMP.TestMode
                 {
                     int row = Int(args, "row") ?? throw new BotError("cell needs row"), col = Int(args, "col") ?? throw new BotError("cell needs col");
                     return OnMain(() => (object?)FusionMP.Play.PlayProbe.Cell(row, col));
+                }
+                case "column":
+                {
+                    bool on = (Int(args, "on") ?? 1) != 0;
+                    if (Net.Join != null) throw new BotError("column is a host probe");
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Column(on));
+                }
+                case "hurt":
+                {
+                    int row = Int(args, "row") ?? throw new BotError("hurt needs row"), col = Int(args, "col") ?? throw new BotError("hurt needs col");
+                    int type = Int(args, "type") ?? throw new BotError("hurt needs type"), hp = Int(args, "hp") ?? throw new BotError("hurt needs hp");
+                    if (Net.Join != null) throw new BotError("hurt is a host probe");
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Hurt(row, col, type, hp));
                 }
                 case "disassemble":
                 {
@@ -446,6 +475,20 @@ namespace FusionMP.TestMode
                     return OnMain(() => (object?)BotLevel.Plant(type, row, col, free));
                 }
                 case "look-lawn": return OnMain(BotLevel.LookLawn);
+                case "can-plant":   // Floating Pot: the game's own placement answer (CreatePlant.CheckBox), nothing placed
+                {
+                    int type = Int(args, "type") ?? throw new BotError("can-plant needs type");
+                    int row = Int(args, "row") ?? throw new BotError("can-plant needs row");
+                    int col = Int(args, "col") ?? throw new BotError("can-plant needs col");
+                    return OnMain(() => (object?)BotLevel.CanPlant(type, row, col));
+                }
+                case "plant-info": { int type = Int(args, "type") ?? throw new BotError("plant-info needs type"); return OnMain(() => (object?)BotLevel.PlantInfo(type)); }
+                case "box-world":   // Floating Pot: a tile's world position (Mouse.GetBoxX/YFromColumn/Row), for clicks
+                {
+                    int row = Int(args, "row") ?? throw new BotError("box-world needs row"), col = Int(args, "col") ?? throw new BotError("box-world needs col");
+                    return OnMain(() => { var m = Il2Cpp.Mouse.Instance ?? throw new BotError("no mouse"); return (object?)new Dictionary<string, object?> { ["x"] = m.GetBoxXFromColumn(col), ["y"] = m.GetBoxYFromRow(row) }; });
+                }
+                case "plant-kinds": { int from = Int(args, "from") ?? 2000; return OnMain(() => (object?)BotLevel.PlantKinds(from)); }
                 case "progress": return OnMain(() => (object?)ProgressProbe.Read());
                 case "progress-set":
                 {

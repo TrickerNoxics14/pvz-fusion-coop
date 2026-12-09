@@ -10,7 +10,9 @@ namespace FusionMP.Core.Session
 {
     public static class BuildHash
     {
-        public static (string Hash, BuildFile[] Files) Compute(string gameDir)
+        /// <param name="cache">Remembered hashes (performance work 2026-12-08): GameAssembly.dll and the 208 MB Fusion+
+        /// DLL are not read again on every start while they have not changed.</param>
+        public static (string Hash, BuildFile[] Files) Compute(string gameDir, IO.FileHashCache? cache = null)
         {
             var ga = Path.Combine(gameDir, "GameAssembly.dll");
             if (!File.Exists(ga))
@@ -21,7 +23,7 @@ namespace FusionMP.Core.Session
             if (Directory.Exists(mods))
                 paths.AddRange(Directory.GetFiles(mods, "*.dll", SearchOption.TopDirectoryOnly));
 
-            return ComputeFromFiles(paths.Select(p => new BuildFile(Path.GetFileName(p), HashFile(p))));
+            return ComputeFromFiles(paths.Select(p => new BuildFile(Path.GetFileName(p), cache != null ? cache.Hash(p).ToLowerInvariant() : HashFile(p))));
         }
 
         /// <summary>Pure core of Compute: sorts (OrdinalIgnoreCase) and combines per-file hashes.</summary>

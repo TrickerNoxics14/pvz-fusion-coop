@@ -140,19 +140,24 @@ namespace FusionMP.Core.Net
     {
         public MsgType Type => MsgType.BeltState;
 
+        /// <summary>Where each card sits on the host's belt (x inside the belt, its local position, same order as Cards; NaN = no spot): a friend who joins
+        /// mid-level places its cards there instead of sliding them in from the start (position audit 2026-12-08).</summary>
+        public float[] Xs { get; init; } = Array.Empty<float>();
+
         public void Write(BinaryWriter w)
         {
             w.Write(LevelSeq);
             MWire.WCount(w, Cards.Length, BeltDeal.Cap, "belt cards");
-            foreach (var c in Cards) { w.Write(c.Id); w.Write(c.Type); }
+            for (int i = 0; i < Cards.Length; i++) { var c = Cards[i]; w.Write(c.Id); w.Write(c.Type); w.Write(i < Xs.Length ? Xs[i] : float.NaN); }
         }
 
         public static BeltState Read(BinaryReader r)
         {
             uint seq = r.ReadUInt32();
             var cards = new BeltCard[MWire.Count(r, BeltDeal.Cap, "belt cards")];
-            for (int i = 0; i < cards.Length; i++) cards[i] = new BeltCard(r.ReadUInt32(), r.ReadInt32());
-            return new BeltState(seq, cards);
+            var xs = new float[cards.Length];
+            for (int i = 0; i < cards.Length; i++) { cards[i] = new BeltCard(r.ReadUInt32(), r.ReadInt32()); xs[i] = r.ReadSingle(); }
+            return new BeltState(seq, cards) { Xs = xs };
         }
     }
 }

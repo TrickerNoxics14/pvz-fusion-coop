@@ -89,7 +89,7 @@ $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Languag
 $inLoop = $calls.Count -eq 1 -and $calls[0].Extent.Text -match '\$started \$SettleSeconds$'
 Check ($inLoop -and $ast.Extent.Text -match 'if \(\$started -gt 0\) \{\s+\$g = Wait-Gate') 'the launch loop waits only after it has started a copy'
 
-$out = & pwsh -NoProfile -File $src -DryRun -Root (Join-Path $env:TEMP 'fmp-gate-test') 2>&1 | Out-String
+$out = & pwsh -NoProfile -File $src -DryRun -AllowOthers:$false -Root (Join-Path $env:TEMP 'fmp-gate-test') 2>&1 | Out-String
 function G($id, $path) { [pscustomobject]@{ ProcessName = 'PlantsVsZombiesRH'; Id = $id; WorkingSet64 = 100MB; Path = $path } }
 $root = 'C:\Games\PvZF_MP'
 $games = @((G 10 'C:\Games\PvZF_MP\P1\PlantsVsZombiesRH.exe'), (G 11 'c:\games\pvzf_mp\P2\PlantsVsZombiesRH.exe'),

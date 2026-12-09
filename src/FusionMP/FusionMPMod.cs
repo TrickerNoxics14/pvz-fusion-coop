@@ -20,6 +20,25 @@ namespace FusionMP
         long _lastFlushMs;
         bool _logReady;
 
+        /// <summary>
+        /// MelonLoader runs this while each mod registers, before any mod's OnInitializeMelon (start-up work 2026-12-08):
+        /// the delegate type cache goes in here so CustomizeLib's and Fusion+'s game hooks install faster too. Nothing else
+        /// belongs here. An exception here would unregister the whole mod, so nothing may escape.
+        /// </summary>
+        public override void OnEarlyInitializeMelon()
+        {
+            try
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                FusionMP.Compat.DelegateTypeCache.Install(HarmonyInstance);
+                MelonLogger.Msg($"FusionMP delegate type cache {FusionMP.Compat.DelegateTypeCache.Status} ({clock.ElapsedMilliseconds} ms)");
+            }
+            catch (Exception ex)
+            {
+                try { MelonLogger.Warning("FusionMP delegate type cache not installed: " + ex.Message); } catch (Exception) { }
+            }
+        }
+
         public override void OnInitializeMelon()
         {
             var hash = typeof(FusionMPMod).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -90,14 +109,17 @@ namespace FusionMP
                 bool bare = testMode && Environment.GetEnvironmentVariable("FUSIONMP_BARE") == "1";
                 if (bare) MpLog.I.Warn(LogCat.PATCH, "BARE test copy: no multiplayer or probe hooks (save isolation only)");
                 FusionMP.Play.HostPointer.Init(HarmonyInstance);
-                if (!bare)
-                {
-                    try { FusionMP.Level.GameHooks.Apply(HarmonyInstance); }
-                    catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "level hooks threw: " + ex); }
-                }
                 // FUSIONMP_NOPROBE=1: multiplayer hooks on, test-only probe hooks off (only the injected click stays), so a
                 // run matches what players get.
                 bool noProbe = testMode && !bare && Environment.GetEnvironmentVariable("FUSIONMP_NOPROBE") == "1";
+                if (!bare)
+                {
+                    // Players (and player-like test copies): the multiplayer hooks go in after the main menu shows, ~1.6 s
+                    // sooner menu (start-up work 2026-12-08). FUSIONMP_HOOKS_AT_START=1 keeps the old way, to measure.
+                    bool later = (!testMode || noProbe) && Environment.GetEnvironmentVariable("FUSIONMP_HOOKS_AT_START") != "1";
+                    try { FusionMP.Level.GameHooks.Apply(HarmonyInstance, later); }
+                    catch (Exception ex) { MpLog.I.Error(LogCat.PATCH, "level hooks threw: " + ex); }
+                }
                 if (noProbe)
                 {
                     MpLog.I.Warn(LogCat.PATCH, "NOPROBE test copy: multiplayer hooks on, probe hooks off");
@@ -121,6 +143,7 @@ namespace FusionMP
                 {
                     MpLog.I.Info(LogCat.STATE, $"test copy {TestCopy.Id} window=[{string.Join(",", TestCopy.Window)}] mute={TestCopy.Mute}");
                     BotPipe.Start();
+                    PatchProfile.Install(HarmonyInstance);   // FUSIONMP_PATCH_PROFILE=1 only; times the mods loaded after this one
                 }
             }
             catch (Exception ex) { MelonLogger.Error("FusionMP log init failed: " + ex); }
@@ -172,6 +195,31 @@ namespace FusionMP
             }
         }
 
+        /// <summary>Start-up timing for every scene (performance work 2026-12-08): how long after the game process started
+        /// it was ready, and the memory then; the main menu's line is the number start-up changes are measured by.</summary>
+        public override void OnSceneWasInitialized(int buildIndex, string sceneName)
+        {
+            if (!_logReady) return;
+            try
+            {
+                using var p = System.Diagnostics.Process.GetCurrentProcess();
+                double ms = (DateTime.Now - p.StartTime).TotalMilliseconds;
+                string unity = "";
+                try
+                {
+                    unity = $", Unity {UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() >> 20} MB used of {UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() >> 20} MB reserved"
+                        + $", game scripts {UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong() >> 20} of {UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong() >> 20} MB"
+                        + $", graphics driver {UnityEngine.Profiling.Profiler.GetAllocatedMemoryForGraphicsDriver() >> 20} MB";
+                }
+                catch (Exception) { }
+                var gc = GC.GetGCMemoryInfo();
+                if (TestCopy.Active) PatchProfile.Report($"scene {sceneName}");
+                if (sceneName == "Main") MpLog.I.Info(LogCat.PERF, FusionMP.Compat.DelegateTypeCache.Summary());
+                MpLog.I.Info(LogCat.PERF, $"scene {sceneName} ({buildIndex}) ready {ms:0} ms after the game started; memory {p.PrivateMemorySize64 >> 20} MB committed, {p.WorkingSet64 >> 20} MB in RAM; .NET heap {GC.GetTotalMemory(false) >> 20} MB, .NET committed {gc.TotalCommittedBytes >> 20} MB{unity}");
+            }
+            catch (Exception ex) { Err("scene timing", ex); }
+        }
+
         public override void OnLateUpdate()
         {
             if (!_logReady) return;
@@ -183,6 +231,7 @@ namespace FusionMP
         {
             if (!_logReady) return;
             try { MainThread.Pump(); } catch (Exception ex) { Err("Pump", ex); }
+            try { FusionMP.Level.GameHooks.Frame(); } catch (Exception ex) { Err("GameHooks.Frame", ex); }
             try { CrashRecorder.Frame(); } catch (Exception ex) { Err("CrashRecorder.Frame", ex); }
             try { Net.Tick(); } catch (Exception ex) { Err("Net.Tick", ex); }
             try { Perf.Frame(); } catch (Exception ex) { Err("Perf.Frame", ex); }
@@ -191,6 +240,7 @@ namespace FusionMP
             try { FusionMP.Play.HostPlay.Frame(); } catch (Exception ex) { Err("HostPlay.Frame", ex); }
             try { FusionMP.Level.JoinDriver.Frame(); } catch (Exception ex) { Err("JoinDriver.Frame", ex); }
             try { FusionMP.Level.LevelUi.Frame(); } catch (Exception ex) { Err("LevelUi.Frame", ex); }
+            try { FusionMP.Compat.CustomCardPrices.Frame(); } catch (Exception ex) { Err("CustomCardPrices.Frame", ex); }
             try { FusionMP.Mirror.NewPvzWatch.Frame(); } catch (Exception ex) { Err("NewPvzWatch.Frame", ex); }
             try { FusionMP.Play.ScratchUi.Frame(); } catch (Exception ex) { Err("ScratchUi.Frame", ex); }
             try { FusionMP.Play.VoteUi.Frame(); } catch (Exception ex) { Err("VoteUi.Frame", ex); }
@@ -199,6 +249,7 @@ namespace FusionMP
             try { FusionMP.Play.FriendPlay.Frame(); } catch (Exception ex) { Err("FriendPlay.Frame", ex); }
             try { FusionMP.Play.CursorView.Frame(); } catch (Exception ex) { Err("CursorView.Frame", ex); }
             try { TestCopy.Update(); BotCommands.Frame(); } catch (Exception ex) { Err("TestMode.Update", ex); }
+            if (TestCopy.Active) try { PatchProfile.Frame(); } catch (Exception ex) { Err("PatchProfile.Frame", ex); }
             try { FusionMP.Play.PlayProbe.Frame(); } catch (Exception ex) { Err("PlayProbe.Frame", ex); }
             try { Overlay.Update(); } catch (Exception ex) { Err("Overlay.Update", ex); }
             try { MenuEntry.Update(); } catch (Exception ex) { Err("MenuEntry.Update", ex); }

@@ -40,7 +40,7 @@ namespace FusionMP.Play
         public static readonly Dictionary<Reason, int> Replies = new Dictionary<Reason, int>();
         public static string LastText { get; private set; } = "";
 
-        public static void Apply(HarmonyLib.Harmony h, Action<string> requiredFailed)
+        internal static IEnumerable<bool> Steps(HarmonyLib.Harmony h, Action<string> requiredFailed)
         {
             var failed = new List<string>();
             // Every hook is exclusive: a target whose native code other methods share is refused (the hook would run, and
@@ -55,22 +55,22 @@ namespace FusionMP.Play
                 requiredFailed(name);
                 if (required) failed.Add(name);
             }
-            Hook(typeof(Mouse), "TryToSetPlantByCard", nameof(PlantPre), true);
-            Hook(typeof(Shovel), "Use", nameof(ShovelPre), true);
-            Hook(typeof(Board), "UseSun", nameof(SunPre), true);
-            Hook(typeof(Board), "GetSun", nameof(SunPre), true);
-            Hook(typeof(CardUI), "CDUpdate", nameof(CdPre), true);
-            Hook(typeof(Mouse), "TryToSetPlantByGlove", nameof(GlovePre), true);
-            Hook(typeof(Mouse), "ClickCard", nameof(UpgradePre), true);
-            Hook(typeof(Mouse), "TryToSetZombieByCard", nameof(ZombiePre), false);
-            Hook(typeof(Mouse), "HammerClick", nameof(NotYetBoolPre), false);
-            Hook(typeof(Hammer), "Use", nameof(HammerPre), false);
-            Hook(typeof(Wheel), "Use", nameof(WheelPre), true);
-            Hook(typeof(Mouse), "LeftClickWithSomeThing", nameof(LawnClickPre), false);
-            Hook(typeof(Mouse), "BilliardBall2", nameof(NotYetBoolPre), false);
-            Hook(typeof(Mouse), "DisassemblePlant", nameof(NotYetBoolPre), false);
-            Hook(typeof(ScaryPot), "Hitted", nameof(PotPre), false);
-            Hook(typeof(Mouse), "LeftClickWithNothing", nameof(EmptyHandPre), false);
+            Hook(typeof(Mouse), "TryToSetPlantByCard", nameof(PlantPre), true); yield return true;
+            Hook(typeof(Shovel), "Use", nameof(ShovelPre), true); yield return true;
+            Hook(typeof(Board), "UseSun", nameof(SunPre), true); yield return true;
+            Hook(typeof(Board), "GetSun", nameof(SunPre), true); yield return true;
+            Hook(typeof(CardUI), "CDUpdate", nameof(CdPre), true); yield return true;
+            Hook(typeof(Mouse), "TryToSetPlantByGlove", nameof(GlovePre), true); yield return true;
+            Hook(typeof(Mouse), "ClickCard", nameof(UpgradePre), true); yield return true;
+            Hook(typeof(Mouse), "TryToSetZombieByCard", nameof(ZombiePre), false); yield return true;
+            Hook(typeof(Mouse), "HammerClick", nameof(NotYetBoolPre), false); yield return true;
+            Hook(typeof(Hammer), "Use", nameof(HammerPre), false); yield return true;
+            Hook(typeof(Wheel), "Use", nameof(WheelPre), true); yield return true;
+            Hook(typeof(Mouse), "LeftClickWithSomeThing", nameof(LawnClickPre), false); yield return true;
+            Hook(typeof(Mouse), "BilliardBall2", nameof(NotYetBoolPre), false); yield return true;
+            Hook(typeof(Mouse), "DisassemblePlant", nameof(NotYetBoolPre), false); yield return true;
+            Hook(typeof(ScaryPot), "Hitted", nameof(PotPre), false); yield return true;
+            Hook(typeof(Mouse), "LeftClickWithNothing", nameof(EmptyHandPre), false); yield return true;
             _hooksOk = failed.Count == 0;
             MpLog.I.Info(LogCat.PATCH, _hooksOk ? "friend play hooks applied" : "friend play hooks failed (friends keep watching): " + string.Join(", ", failed));
         }

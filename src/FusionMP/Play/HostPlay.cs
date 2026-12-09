@@ -20,10 +20,10 @@ namespace FusionMP.Play
         /// <summary>Set while the host places a plant for a friend: HostCapture stores it as the plant's owner.</summary>
         public static byte PlacingOwner { get; private set; }
 
-        /// <summary>The game's special placing helpers (Mouse.TryToSetPlantByCard) read the host's own mouse, so they are
-        /// refused for friends; but they run only when the cell holds their target plant (research m3d, Mouse.txt:6098-7444).
-        /// 3b refused these five types everywhere, so a friend could not plant a plain Wall-nut or Chomper: now only the
-        /// special case is refused and everything else is a normal planting. Returns what the special case is, or null.</summary>
+        /// <summary>The game's special placing helpers (Mouse.TryToSetPlantByCard) run only when the cell holds their target
+        /// plant (research m3d, Mouse.txt:6098-7444). The host runs them for a friend with the game's own calls (Special:
+        /// Supported); only the Chomper on an Ultimate Big Chomper is still refused. Everything else is a normal planting.
+        /// Returns what the refused special case is, or null.</summary>
         static string? SpecialCase(int type, int row, int col) => Special(type, row, col).Unsupported;
 
         /// <summary>The plants on a cell, in the game's own order (Lawnf.Get1x1Plants; the last one is the top layer).</summary>
@@ -38,7 +38,9 @@ namespace FusionMP.Play
         /// <summary>The game's special placing on this cell: Supported = a target plant the host can upgrade for a friend
         /// with the game's own call (probe 3d: a Wall-nut on a Super Machine Nut runs SuperMachineNut.Summon, spends the
         /// Wall-nut's cost and starts its cooldown, no new plant; a Cactus on a Hamburger is Hamburger.AddStage, by the same
-        /// helper pattern, not probed: a false from it refuses); Unsupported = a special case still refused.</summary>
+        /// helper pattern, not probed: a false from it refuses; a Pumpkin on a worn pumpkin is Mouse.TryRepairPlant and a
+        /// Sea-shroom on the sea-shroom family is Mouse.TryEatSeashroom, run in two game copies 2026-12-08: no new plant, the
+        /// card's cost paid); Unsupported = a special case still refused.</summary>
         static (Plant? Supported, string? Unsupported) Special(int type, int row, int col)
         {
             if (type != (int)PlantType.Cactus && type != (int)PlantType.WallNut && type != (int)PlantType.Chomper
@@ -49,11 +51,25 @@ namespace FusionMP.Play
                 if (type == (int)PlantType.Cactus && t == PlantType.Hamburger) return (p, null);
                 if (type == (int)PlantType.WallNut && t == PlantType.SuperMachineNut) return (p, null);
                 if (type == (int)PlantType.Chomper && t == PlantType.UltimateBigChomper) return (null, "Chomper on an Ultimate Big Chomper");
-                if (type == (int)PlantType.Pumpkin && TypeMgr.IsPumpkin(t)) return (null, "Pumpkin repair");
-                if (type == (int)PlantType.SeaShroom) return (null, "Sea-shroom onto " + t);   // the game's eat path; its family list is unread
+                // Mouse.TryRepairPlant: a pumpkin under two thirds of its health is healed; a healthier one is a normal
+                // planting (level 36, 2026-12-08: refused 38 times as Unsupported before this).
+                if (type == (int)PlantType.Pumpkin && TypeMgr.IsPumpkin(t) && CardTargets.PumpkinRepairs(p.thePlantHealth, p.thePlantMaxHealth)) return (p, null);
+                // Mouse.TryEatSeashroom (Mouse.txt:6677): the sea-shroom family grows; on any other plant it is a normal planting.
+                if (type == (int)PlantType.SeaShroom && EatsSeaShroom(p)) return (p, null);
             }
             return (null, null);
         }
+
+        /// <summary>The plants Mouse.TryEatSeashroom feeds a Sea-shroom to, in its order (class checks, so their subclasses
+        /// too): a Scaredy Sea-shroom only while it is not already raised, and the Sea Pumpkin by type.</summary>
+        static bool EatsSeaShroom(Plant p)
+            => p.TryCast<SeaFume>() != null
+            || (p.TryCast<SeaScaedyshroom>() != null && p.theStatus == PlantStatus.Default)
+            || p.TryCast<IceSeaShroom>() != null
+            || p.TryCast<DoomSeaShroom>() != null
+            || p.TryCast<SeaHypno>() != null
+            || p.TryCast<UltimateSeaShroom>() != null
+            || p.thePlantType == PlantType.SeaPumpkin;
 
         const long PacketsCoolingMs = 250, PacketsIdleMs = 1000;
 
@@ -90,7 +106,8 @@ namespace FusionMP.Play
             SendUpgradeCards(h);
 
             float dt = Time.deltaTime;   // scaled game time: 0 while paused
-            foreach (var b in _banks.Values) b.Tick(dt);
+            var seated = new HashSet<byte>(h.Players.Select(x => x.Id));   // a friend who left keeps frozen packets for a rejoin
+            foreach (var kv in _banks) if (seated.Contains(kv.Key)) kv.Value.Tick(dt);
 
             var changed = new HashSet<byte>();
             if (Hold && h.Actions.Count > 0) { HeldMax = Math.Max(HeldMax, h.Actions.Count); }
@@ -333,41 +350,27 @@ namespace FusionMP.Play
             {
                 if (!OnLawn(row, col) || Board.Instance == null) return false;
                 var target = Special(type, row, col).Supported;
+                Plant? p = null;
                 if (target != null)
                 {
-                    // The game's own upgrade on the target plant, as its click helper does (no new plant).
-                    var machine = target.TryCast<SuperMachineNut>();
-                    var burger = target.TryCast<Hamburger>();
-                    if (machine != null)
-                    {
-                        // Mouse.TrySubmarinePlant (Mouse.txt:7121, s.103-114): Summon, then the plant's virtual Recover with
-                        // the float the game reads at [plant+228], Normal, particle true, not continuous (play run 3d-1:
-                        // Summon alone left the health at 64000; the host's own click gave +8000).
-                        machine.Summon();
-                        // An int field converted to float (play run 3d-2 read it as float bits: 1.121E-41 = the int 8000;
-                        // the host's own click healed +8000).
-                        float heal = System.Runtime.InteropServices.Marshal.ReadInt32(target.Pointer + 228);
-                        if (float.IsFinite(heal) && heal > 0f) target.Recover(heal, DamageType.Normal, true, false);
-                        MpLog.I.Info(LogCat.INPUT, $"play: Super Machine Nut summon, heal {heal}");
-                    }
-                    else if (burger != null) { if (!burger.AddStage((PlantType)type)) return false; }
-                    else return false;
-                    Board.Instance.UseSun(cost);
+                    if (!UseOnTarget(target, type, row, col)) return false;
                     MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s {(PlantType)type} upgraded the {target.thePlantType} at {row},{col}");
-                    return true;
                 }
-                Plant? p;
-                PlacingOwner = (byte)owner;
-                try { p = CreatePlant.Instance.SetPlant(col, row, (PlantType)type, null, default, false, true, null); }
-                finally { PlacingOwner = 0; }
-                if (p == null) return false;   // the game refused; nothing changed
-                // Column and mirror levels: the same planting fills the other rows, free, where the game allows it.
+                else
+                {
+                    PlacingOwner = (byte)owner;
+                    try { p = CreatePlant.Instance.SetPlant(col, row, (PlantType)type, null, default, false, true, null); }
+                    finally { PlacingOwner = 0; }
+                    if (p == null) return false;   // the game refused; nothing changed
+                }
+                // Column and mirror levels: the same card fills the other rows, free, where the game allows it. The game does
+                // this after its click helpers too, with a plain planting in each other row and no helper there
+                // (Mouse.TryToSetPlantByCard, Mouse.txt:595-668; review 2026-12-08).
                 var board = Board.Instance;
                 if (board != null)
                     foreach (int other in FusionMP.Core.Play.PlayRules.RuleRows(row, board.rowNum, board.boardTag.isColumn, board.boardTag.isMirror))
                     {
-                        // A special upgrade target is only upgraded where it was clicked; it gets no extra plant.
-                        if (Occupied(other, col, type) || Special(type, other, col).Supported != null) continue;
+                        if (Occupied(other, col, type)) continue;
                         PlacingOwner = (byte)owner;
                         try
                         {
@@ -376,10 +379,46 @@ namespace FusionMP.Play
                         }
                         finally { PlacingOwner = 0; }
                     }
-                if ((int)p.thePlantType != type) MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s {(PlantType)type} fused into {p.thePlantType} at {row},{col}");
+                if (p != null && (int)p.thePlantType != type) MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s {(PlantType)type} fused into {p.thePlantType} at {row},{col}");
                 Board.Instance.UseSun(cost);
                 Face(p);
                 return true;
+            }
+
+            /// <summary>The game's own use of a card on its target plant, as its click helper does (no new plant). False when
+            /// the game said no.</summary>
+            static bool UseOnTarget(Plant target, int type, int row, int col)
+            {
+                var machine = target.TryCast<SuperMachineNut>();
+                var burger = target.TryCast<Hamburger>();
+                if (machine != null)
+                {
+                    // Mouse.TrySubmarinePlant (Mouse.txt:7121, s.103-114): Summon, then the plant's virtual Recover with
+                    // the float the game reads at [plant+228], Normal, particle true, not continuous (play run 3d-1:
+                    // Summon alone left the health at 64000; the host's own click gave +8000).
+                    machine.Summon();
+                    // An int field converted to float (play run 3d-2 read it as float bits: 1.121E-41 = the int 8000;
+                    // the host's own click healed +8000).
+                    float heal = System.Runtime.InteropServices.Marshal.ReadInt32(target.Pointer + 228);
+                    if (float.IsFinite(heal) && heal > 0f) target.Recover(heal, DamageType.Normal, true, false);
+                    MpLog.I.Info(LogCat.INPUT, $"play: Super Machine Nut summon, heal {heal}");
+                    return true;
+                }
+                if (burger != null) return burger.AddStage((PlantType)type);
+                if (type == (int)PlantType.Pumpkin) return AtCell(row, col, m => m.TryRepairPlant());
+                if (type == (int)PlantType.SeaShroom) return Mouse.Instance != null && Mouse.Instance.TryEatSeashroom(col, row) != null;
+                return false;
+            }
+
+            /// <summary>Runs a game helper that reads the mouse's cell (Mouse.TryRepairPlant) on this cell, then puts the host's
+            /// own mouse cell back. True when it returned a plant (the game's sign that the card was used).</summary>
+            static bool AtCell(int row, int col, Func<Mouse, Plant?> helper)
+            {
+                var m = Mouse.Instance;
+                if (m == null) return false;
+                int wasRow = m.theMouseRow, wasCol = m.theMouseColumn;
+                try { m.theMouseRow = row; m.theMouseColumn = col; return helper(m) != null; }
+                finally { m.theMouseRow = wasRow; m.theMouseColumn = wasCol; }
             }
 
             static void Face(Plant? p)
