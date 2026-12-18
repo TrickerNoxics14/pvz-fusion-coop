@@ -16,7 +16,7 @@ namespace FusionMP.Compat
         {
             try
             {
-                var target = AccessTools.TypeByName("CustomizeLib.MelonLoader.GameAPPPatch") is { } type ? AccessTools.Method(type, "Prefix") : null;
+                var target = CustomizeLibTypes.Find("CustomizeLib.MelonLoader.GameAPPPatch") is { } type ? AccessTools.Method(type, "Prefix") : null;
                 if (target == null) return;   // no Fusion+ here
                 h.Patch(target, finalizer: new HarmonyMethod(typeof(FusionPlusReload), nameof(Finalizer)));
                 MpLog.I.Info(LogCat.PATCH, "Fusion+ reload guard applied");

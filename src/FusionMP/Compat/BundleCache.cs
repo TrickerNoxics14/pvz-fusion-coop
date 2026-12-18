@@ -28,6 +28,10 @@ namespace FusionMP.Compat
         static string _dir = "";
         static bool _on, _worker;
         static int _hits, _misses;
+        /// <summary>When a bundle was last asked for (UTC ticks): the copies wait until loading has gone quiet.</summary>
+        static long _lastAsked;
+        /// <summary>The Fusion+ builds seen this start (the first 8 letters of their id, as in the copies' names).</summary>
+        static readonly HashSet<string> Modules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static PropertyInfo? _loaded;
 
         public static void Apply(HarmonyLib.Harmony h)
@@ -37,7 +41,7 @@ namespace FusionMP.Compat
                 bool off = Environment.GetEnvironmentVariable("FUSIONMP_NO_BUNDLE_CACHE") != null;
                 bool check = Environment.GetEnvironmentVariable("FUSIONMP_BUNDLE_CHECK") != null;
                 if (off && !check) return;
-                var type = AccessTools.TypeByName("CustomizeLib.MelonLoader.CustomCore");
+                var type = CustomizeLibTypes.Find("CustomizeLib.MelonLoader.CustomCore");
                 var target = type == null ? null : AccessTools.Method(type, "GetAssetBundle", new[] { typeof(Assembly), typeof(string) });
                 if (target == null) return;   // no Fusion+ here
                 _loaded = type!.GetProperty("LoadedAssetBundles", BindingFlags.Public | BindingFlags.Static);
@@ -67,9 +71,11 @@ namespace FusionMP.Compat
             try
             {
                 var loaded = (IDictionary)_loaded!.GetValue(null)!;
-                if (loaded.Contains(name)) return true;   // the library's own cache answers
                 string path = FileFor(assembly, name);
-                lock (Gate) Used.Add(path);
+                // Counted as in use before the library's own cache answers, so its copy is never taken for an old one.
+                lock (Gate) { Used.Add(path); Modules.Add(Path.GetFileName(path).Substring(0, 8)); }
+                if (loaded.Contains(name)) return true;   // the library's own cache answers
+                Interlocked.Exchange(ref _lastAsked, DateTime.UtcNow.Ticks);   // a real load: the copies wait for these to end
                 if (File.Exists(path))
                 {
                     var ab = AssetBundle.LoadFromFile(path);
@@ -110,14 +116,21 @@ namespace FusionMP.Compat
         {
             try
             {
-                Thread.Sleep(45000);   // the loading is over by then
-                long freeNeeded = 2L * 1024 * 1024 * 1024;
+                // Once the game has stopped loading bundles for a while (it is at its menu), not after a fixed 45 s: a
+                // friend who closed the game within the first minute never got copies and paid the slow start again
+                // (start test 2026-12-18: 35 s first start, 16 s with copies). At least 10 s after the first miss.
+                // Never more than 2 minutes, should the game keep loading now and then.
+                Thread.Sleep(10000);
+                var latest = DateTime.UtcNow.AddMinutes(2);
+                while (DateTime.UtcNow < latest && DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastAsked) < TimeSpan.FromSeconds(8).Ticks) Thread.Sleep(1000);
+                long freeNeeded = 1L * 1024 * 1024 * 1024;   // the copies take about 420 MB
                 if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(_dir))!).AvailableFreeSpace < freeNeeded) { MpLog.I.Warn(LogCat.STATE, "bundle cache: not enough free disk space, no copies made"); return; }
                 var started = DateTime.UtcNow; long bytes = 0; int made = 0;
                 while (true)
                 {
                     (Assembly Assembly, string Resource, string Name, string Path) item;
-                    lock (Gate) { if (Queue.Count == 0) break; item = Queue[0]; Queue.RemoveAt(0); }
+                    // Done: a bundle loaded later starts a new worker (one used to start only once per game).
+                    lock (Gate) { if (Queue.Count == 0) { _worker = false; break; } item = Queue[0]; Queue.RemoveAt(0); }
                     if (File.Exists(item.Path)) continue;
                     try
                     {
@@ -133,10 +146,16 @@ namespace FusionMP.Compat
                     catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "bundle cache: " + item.Name + ": " + ex.Message); }
                     Thread.Sleep(50);
                 }
-                // Copies of a Fusion+ version that is no longer here.
+                // Copies of a Fusion+ version that is no longer here; a copy of this version that was not asked for yet (a
+                // bundle loaded later in the game) is kept.
                 int removed = 0;
                 lock (Gate)
-                    foreach (var f in Directory.GetFiles(_dir)) if (!Used.Contains(f) && !f.EndsWith(".tmp")) { try { File.Delete(f); removed++; } catch (Exception) { } }
+                    foreach (var f in Directory.GetFiles(_dir))
+                    {
+                        string file = Path.GetFileName(f);
+                        bool old = !f.EndsWith(".tmp") && !Used.Contains(f) && (file.Length < 8 || !Modules.Contains(file.Substring(0, 8)));
+                        if (old) { try { File.Delete(f); removed++; } catch (Exception) { } }
+                    }
                 MpLog.I.Info(LogCat.STATE, $"bundle cache: {made} copies made ({bytes >> 20} MB) in {(DateTime.UtcNow - started).TotalSeconds:0} s, {removed} old removed; this start used {_hits} copies and loaded {_misses} bundles the old way");
             }
             catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "bundle cache worker: " + ex.Message); }

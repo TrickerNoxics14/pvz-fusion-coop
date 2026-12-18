@@ -32,6 +32,11 @@ namespace FusionMP.Core.Session
 
         public const string HostLost = "Lost connection to the host.";
 
+        public static string PlayerLeft(string name) => name + " left.";
+        /// <summary>LevelSolo's reason labels for the host's own Zuma / Parallel Spacetime (friends read the usual solo notice).</summary>
+        public const string ZumaWhy = "Zuma";
+        public const string SpacetimeWhy = "Parallel Spacetime";
+
         public static string Kicked(string reason) => $"Removed from the session: {reason}";
 
         // ---- stage 2: levels
@@ -61,7 +66,11 @@ namespace FusionMP.Core.Session
         public const string HammerRecharging = "The hammer is recharging.";
         public const string PlayWaiting = "Waiting for the host...";
         public static string WaitingFor(string names) => "Waiting for " + names + "...";
-        public static string HostPaused(string host) => host + " paused the game.";
+        public static string HostPaused(string host) => PausedBy(host);
+        public static string PausedBy(string who) => who + " paused the game.";
+        public const string ClickAgainToResume = "Click Again";   // one line on the Resume button, like the menu's own button texts (owner: vanilla look)
+        /// <summary>Stands in for the name of a pauser who has left the roster.</summary>
+        public const string SomeonePaused = "A player";
         public const string ContinueWithout = "Continue without";
 
         public static string CatchUpQuestion(string host, int theirs, int mine)
@@ -70,8 +79,11 @@ namespace FusionMP.Core.Session
         public const string Borrowing = "Borrowing the host's plants. Your save is unchanged.";
         public const string CaughtUp = "Caught up. A backup of your old save was made.";
         public const string CatchUpFailed = "Could not catch up; your save is unchanged. You are borrowing. Restart the game and join again to retry.";
+        public const string SettingsNotSaved = "Your settings could not be saved yet. Close this game only after leaving the session.";
         public const string CatchUpRestart = "Could not catch up. Please close the game; your old save returns at the next start.";
         public const string HammerBusy = "The host is busy; try again.";
+        /// <summary>A belt card another player holds cannot be taken.</summary>
+        public static string BeltHeldBy(string name) => "Held by " + name + ".";
         public const string GloveRecharging = "The glove is still recharging.";
 
         /// <summary>Why the host refused a friend's plant, shovel or collect; "" for Ok.</summary>
@@ -95,10 +107,16 @@ namespace FusionMP.Core.Session
         public const string LevelOver = "The level is over.";
         public const string GiftSaved = "A gift! The plant is in your Zen Garden.";
         public const string GiftGardenFull = "A gift, but your Zen Garden has no room for it.";
+        /// <summary>A friend pressed a button on an end screen: the host decides what happens next.</summary>
+        public static string HostChooses(string host) => host + " decides what happens next.";
         public const string LevelRewarded = "Level complete! It is saved to your game.";
         public const string Ready = "Ready";
         public const string Cancel = "Cancel";
         public const string Leave = "Leave";
+        /// <summary>A friend's pause menu: Main Menu asks this, then leaves the session as the Leave button does.</summary>
+        public const string LeaveSessionAsk = "Leave the session?";
+        public static string WaitingForStart(string host) => "Waiting for " + host + " to start...";
+        public const string Stay = "Stay";
         /// <summary>Stands in for the host's name if the roster does not have it.</summary>
         public const string TheHost = "The host";
         public const string BackupFailed = "Couldn't back up your save, so multiplayer did not start.";

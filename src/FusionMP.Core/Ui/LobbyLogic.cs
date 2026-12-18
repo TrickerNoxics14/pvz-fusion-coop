@@ -105,9 +105,10 @@ namespace FusionMP.Core.Ui
         /// The status line. The leave prompt wins, then the error returned by Host/Join, then the join status.
         /// All texts are exact UserText strings (or the game's own result); nothing is invented here.
         /// </summary>
-        public static string StatusLine(string? lastResult, string? joinStatus, string? confirmPrompt)
+        public static string StatusLine(string? lastResult, string? joinStatus, string? confirmPrompt, bool sessionEnded = false)
         {
             if (!string.IsNullOrEmpty(confirmPrompt)) return confirmPrompt!;
+            if (sessionEnded && !string.IsNullOrEmpty(joinStatus)) return joinStatus!;   // host lost / refused beats a stale level text
             if (!string.IsNullOrEmpty(lastResult)) return lastResult!;
             return joinStatus ?? "";
         }

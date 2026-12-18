@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace FusionMP.Core.Mirror
 {
     /// <summary>Prize: the win trophy (PrizeMgr, made by Lawnf.SetAward); EntityType 1 = the "fake" prefab, 0 = the real one.</summary>
-    public enum EntityKind : byte { Plant = 1, Zombie = 2, Bullet = 3, Coin = 4, Mower = 5, GridItem = 6, Prize = 7 }
+    public enum EntityKind : byte { Plant = 1, Zombie = 2, Bullet = 3, Coin = 4, Mower = 5, GridItem = 6, Prize = 7, Helper = 8 }
 
     /// <summary>
     /// Ids for lawn entities (plan 3a Task 2). Host: Assign gives each new object an id from a counter that never goes

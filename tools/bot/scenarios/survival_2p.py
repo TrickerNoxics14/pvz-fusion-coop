@@ -38,7 +38,7 @@ class Survival(clg.Challenges):
         self.wait_level(f"{label}: P2 on the card screen", "P2", lambda v: v.get("onCardScreen") and v.get("phase") == "Picking", 90)
         time.sleep(1.5)
         shares = {p["id"]: p.get("share") for p in self.level("P1").get("players") or []}
-        for c, wanted in (("P1", (1, 3)), ("P2", (0, 5))):
+        for c, wanted in (("P1", (20, 40)), ("P2", (20, 40))):   # the same two plants on both: the card prices can be compared
             for t in wanted:
                 try:
                     self.call(c, "pick", plant=t, extra=False)
@@ -49,10 +49,72 @@ class Survival(clg.Challenges):
         self.call("P2", "start")
         self.wait_level("P1 sees P2 ready", "P1", lambda v: any(p["id"] == 1 and p["ready"] for p in v.get("players") or []), 10)
         self.call("P1", "start")
+        self.mode_vote(label)
+        self.invest_vote(label)
+        self.start_modifier_vote(label)
         self.wait_level("P1 runs", "P1", lambda v: v.get("gameStatus") == "InGame", 40)
         self.wait_level("P2 mirrors", "P2", lambda v: (v.get("mirror") or {}).get("friendOn") and v.get("gameStatus") == "InGame", 40)
         time.sleep(2.0)
         return {"banks": banks, "shares": shares}
+
+    def mode_vote(self, label):
+        """Odyssey Investment (37, 38, 40): its Casual / Challenge box is voted on. The friend's own box goes, the vote box
+        shows; one vote of two keeps it open; both for Challenge: the host's game takes Challenge, the box goes on both."""
+        end = time.time() + 6
+        while time.time() < end and not self.call("P1", "find-text", text="Challenge Mode"):
+            time.sleep(0.5)
+        if not self.call("P1", "find-text", text="Challenge Mode"):
+            return
+        # The game asks twice for Challenge: the first click shows the Hard Mode rules, the second takes it.
+        for step, rules in ((1, "Investment Rules"), (2, "Hard Mode")):
+            until(f"mode step {step}: the box shows {rules}", 10, lambda rules=rules: (None if self.call("P1", "find-text", text=rules) else "not yet", None))
+            time.sleep(2.0)
+            self.shots(f"{label}-mode-box-{step}")
+            game_box = lambda c, rules=rules: [x for x in self.call(c, "find-text", text=rules) or [] if any("WarningMenu" in k for k in x.get("chain") or [])]
+            until(f"mode step {step}: the friend's own box went (the vote box is theirs)", 8, lambda: (None if not game_box("P2") else "still there", None))
+            until(f"mode step {step}: the friend reads the rules in the vote box", 8, lambda rules=rules: (None if self.call("P2", "find-text", text=rules) else "not yet", None))
+            v = self.call("P2", "vote", option=1)
+            check(v.get("ballot") == 2, f"mode step {step}: the friend votes on the mode ({v})")
+            time.sleep(1.5)
+            self.shots(f"{label}-mode-voting-{step}")
+            check(bool(game_box("P1")), f"mode step {step}: one vote of two, the box stays")
+            self.call("P1", "vote", option=1)
+            time.sleep(3.5)
+        until("the mode box went on the host", 10, lambda: (None if not self.call("P1", "find-text", text="Challenge Mode") else "open", None))
+        self.mode_taken = "challenge"
+
+    def start_modifier_vote(self, label):
+        """A modifier pick when the round starts (Odyssey Black Gargantuar Route, 40): both vote for the first card."""
+        end = time.time() + 4
+        while time.time() < end and not self.call("P2", "find-text", text="Vote for a modifier"):
+            time.sleep(0.5)
+        if not self.call("P2", "find-text", text="Vote for a modifier"):
+            return
+        self.shots(f"{label}-start-modifier")
+        self.call("P2", "vote", option=0)
+        time.sleep(1.0)
+        self.call("P1", "vote", option=0)
+        until("the start modifier vote ended", 12, lambda: (None if not self.call("P2", "find-text", text="Vote for a modifier") else "open", None))
+
+    def invest_vote(self, label):
+        """Odyssey Investment, round 2: the investment cards are voted on (the friend's own menu goes, its vote box shows
+        the host's cards); one vote of two keeps the menu; both pick the first card: the host's game takes it."""
+        end = time.time() + 5
+        while time.time() < end and not self.call("P1", "find-text", text="Investment Modifiers"):
+            time.sleep(0.5)
+        if not self.call("P1", "find-text", text="Investment Modifiers"):
+            return
+        time.sleep(2.0)
+        self.shots(f"{label}-invest")
+        menu = lambda c: [x for x in self.call(c, "find-text", text="Reroll") or [] if any("TravelInvestMenu" in k for k in x.get("chain") or [])]
+        until("invest: the friend's own menu went", 8, lambda: (None if not menu("P2") else "still there", None))
+        v = self.call("P2", "vote", option=0)
+        check(v.get("ballot", 0) >= 2, f"invest: the friend votes ({v})")
+        time.sleep(1.5)
+        self.shots(f"{label}-invest-voting")
+        check(bool(menu("P1")), "invest: one vote of two, the menu stays")
+        self.call("P1", "vote", option=0)
+        until("invest: the menu went on the host", 12, lambda: (None if not menu("P1") else "open", None))
 
     def one(self, n):
         row = {"n": n, "rounds": []}
@@ -65,6 +127,13 @@ class Survival(clg.Challenges):
         for r in range(1, (15 if self.to_win else self.rounds) + 1):
             info = self.pick_and_start(f"{n}-r{r}")
             info["lawn"] = self.same(f"round {r} start")
+            # The price on each friend card is the host's (its packet's cost; Challenge mode raises it on the host's game only).
+            fb = {(k.get("type"), bool(k.get("extra"))): k.get("cost") for k in self.call("P2", "bank").get("cards") or [] if k and k.get("type", 0) > 0}
+            fp = {(k.get("type"), bool(k.get("extra"))): k.get("cost") for k in self.call("P2", "packets") or []}
+            both = [k for k in fb if k in fp]
+            diff = {k: (fb[k], fp[k]) for k in both if fb[k] != fp[k]}
+            info["prices"] = {"checked": len(both), "differ": diff}
+            check(len(both) > 0 and not diff, f"round {r}: the friend's card prices are the host's ({len(both)} checked, differ {diff})")
             self.call("P1", "set-sun", sun=3000)
             self.soft("plant", lambda r=r: self.call("P1", "plant", type=1, row=0, col=(r - 1) % 5))
             time.sleep(0.8)

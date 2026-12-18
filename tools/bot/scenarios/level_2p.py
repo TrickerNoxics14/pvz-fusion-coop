@@ -99,8 +99,9 @@ class Scenario(base.Scenario):
             st = self.bots[c].status()
             hashes[c] = st.get("buildHash") or ""
             check(not st.get("failedPatches"), f"{c} has no failed patches ({st.get('failedPatches')})")
-        check(len(set(hashes.values())) == 1 and hashes["P1"], "both copies have the same build hash")
-        self.build_hash = hashes["P1"]
+        first = hashes[COPIES[0]]   # a one-copy run (catch-up recover) has no P1
+        check(len(set(hashes.values())) == 1 and first, "both copies have the same build hash")
+        self.build_hash = first
         for c in COPIES:
             until(f"{c} is on the main menu", 90, lambda c=c: ((None if self.bots[c].status().get("menuEntryInstalled") else "no menu yet"), None))
             self.dismiss_disclaimer(c)

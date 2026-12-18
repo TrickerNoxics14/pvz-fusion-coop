@@ -14,7 +14,7 @@ namespace FusionMP.Core.Tests
         {
             Check.True(LevelEligibility.ChoiceVotes(1, 119) && LevelEligibility.ChoiceVotes(1, 120), "both levels");
             Check.True(LevelEligibility.Proven(1, 119, out bool noPick119) && !noPick119 && LevelEligibility.Proven(1, 120, out _), "shared, with the usual card pick");
-            Check.True(!LevelEligibility.ChoiceVotes(1, 118) && !LevelEligibility.ChoiceVotes(3, 119), "no others");
+            Check.True(!LevelEligibility.ChoiceVotes(1, 118) && !LevelEligibility.ChoiceVotes(3, 119), "no others (Survival 37, 38, 40 are TravelTests')");
         }
 
         [Test]
@@ -56,14 +56,20 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
-        public static void Wheelbarrow_FriendMoveReachesTheLawn()
+        public static void Wheelbarrow_FriendLiftThenSetDownReachTheLawn()
         {
+            // Owner 2026-12-09: the barrow is two uses for a friend too: the first lifts the plant (it leaves the lawn), the
+            // second sets it down where it should go.
             var lawn = new PlayRulesTests.FakeBoard();
             var bank = PacketBank.Build(Array.Empty<Pick>(), Array.Empty<int>(), new HashSet<int>(), (_, _) => (0, 1f, 1));
-            var q = new FriendPending().Wheel(7, 12, 3, 4, 100)!;
-            var read = (ActionRequest)RoundTrip(q);
-            Check.True(read.Kind == ActionKind.Wheel && read.EntityId == 12 && read.Row == 3 && read.Col == 4, "over the wire");
-            Check.True(PlayRules.Handle(bank, lawn, read, 2).Reason == Reason.Ok && lawn.Commands.Contains("wheel 12>3,4:2"), "the host wheels it");
+            var pending = new FriendPending();
+            var load = (ActionRequest)RoundTrip(pending.WheelLoad(7, 12, 3, 4, 100)!);
+            Check.True(load.Kind == ActionKind.WheelLoad && load.EntityId == 12 && load.Row == 3 && load.Col == 4, "the lift over the wire");
+            Check.True(PlayRules.Handle(bank, lawn, load, 2).Reason == Reason.Ok && lawn.Commands.Contains("load 12:2"), "the host lifts it for player 2");
+            pending.OnReply(new ActionReply(7, load.ReqId, Reason.Ok, 12));
+            var unload = (ActionRequest)RoundTrip(pending.WheelUnload(7, 1, 5, 200)!);
+            Check.True(unload.Kind == ActionKind.WheelUnload && unload.Row == 1 && unload.Col == 5, "the set-down over the wire");
+            Check.True(PlayRules.Handle(bank, lawn, unload, 2).Reason == Reason.Ok && lawn.Commands.Contains("unload 1,5:2"), "the host sets it down for player 2");
         }
 
         [Test]
@@ -77,6 +83,51 @@ namespace FusionMP.Core.Tests
             Check.True(PlayRules.Handle(bank, lawn, read, 2).Reason == Reason.Ok && lawn.Commands.Contains("card 3:256@2,4:2"), "the host uses its card");
             Check.True(LevelEligibility.SharedCards(1, 179) && LevelEligibility.Proven(1, 179, out bool own) && own, "gacha shares the host's cards");
             Check.True(LevelEligibility.SharedCards(1, 196) && LevelEligibility.HostPicks(1, 196) && !LevelEligibility.SharedCards(1, 1), "tower defense: the host picks");
+        }
+
+        [Test]
+        public static void TowerDefenseMode_HostPicksAndEveryoneSharesTheCards()
+        {
+            foreach (int n in new[] { 1, 2, 3, 27 })
+            {
+                Check.True(LevelEligibility.HostPicks(9, n) && LevelEligibility.SharedCards(9, n), "tower defense mode: host picks, cards shared");
+                Check.True(LevelEligibility.Proven(9, n, out bool own) && own, "shared, with the host's cards");
+                Check.True(!LevelEligibility.PanSync(9, n), "the pan is not held for friends on a host-picks level");
+            }
+        }
+
+        [Test]
+        public static void TowerUpgradeAndFacing_GoToTheHost()
+        {
+            var lawn = new PlayRulesTests.FakeBoard();
+            var bank = PacketBank.Build(Array.Empty<Pick>(), Array.Empty<int>(), new HashSet<int>(), (_, _) => (0, 1f, 1));
+            var q = new FriendPending().TowerUpgrade(7, 12, 2, 100)!;
+            var read = (ActionRequest)RoundTrip(q);
+            Check.True(read.Kind == ActionKind.TowerUpgrade && read.EntityId == 12 && read.Col == 2, "over the wire");
+            Check.True(PlayRules.Handle(bank, lawn, read, 1).Reason == Reason.Ok && lawn.Commands.Contains("tower 12:2@1"), "the host upgrades it");
+            Check.True(PlayRules.Handle(bank, lawn, read with { Col = 4 }, 1).Reason == Reason.Refused, "no such choice");
+            var faced = (ActionRequest)RoundTrip(new FriendPending().Card(7, 0, 256, 2, 4, 100)! with { Facing = 3 });
+            Check.True(faced.Facing == 3, "the friend's facing travels with the request");
+            PlayRules.Handle(bank, lawn, faced, 1);
+            Check.True(lawn.Facing == 3, "the host is told the facing before planting");
+            var v = (VisualBatch)RoundTrip(new VisualBatch(7, 1, new[] { VisualEvent.Tower(12, 2, 1) }));
+            Check.True(v.Events[0].Kind == VisualKind.Tower && v.Events[0].Id == 12 && v.Events[0].A == 2 && v.Events[0].B == 1, "a tower's level and facing reach friends");
+        }
+
+        [Test]
+        public static void TowerWin_AdvancesOnlyTheCurrentLevel()
+        {
+            Check.True(Reward.TowerAdvances(22, 22), "winning the current tower level advances the counter");
+            Check.True(!Reward.TowerAdvances(1, 22), "a level below the counter changes nothing");
+            Check.True(!Reward.TowerAdvances(23, 22), "a level above it is not reachable this way");
+            Check.True(!Reward.TowerAdvances(-1, -1), "no level");
+        }
+
+        [Test]
+        public static void FriendCanLeaveEveryBoardTypeItCanBeBroughtInto()
+        {
+            foreach (int type in new[] { 0, 1, 2, 3, 9 }) Check.True(LevelEligibility.CanTearDown(type), "type " + type);
+            foreach (int type in new[] { -1, 4, 10, 66 }) Check.True(!LevelEligibility.CanTearDown(type), "type " + type);
         }
 
         [Test]
@@ -101,7 +152,7 @@ namespace FusionMP.Core.Tests
             using (var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, true)) m.Write(w);
             ms.Position = 0;
             var r = new System.IO.BinaryReader(ms);
-            return m.Type == MsgType.ActionRequest ? ActionRequest.Read(r) : UpgradeState.Read(r);
+            return m.Type == MsgType.ActionRequest ? ActionRequest.Read(r) : m.Type == MsgType.VisualBatch ? VisualBatch.Read(r) : UpgradeState.Read(r);
         }
 
         [Test]

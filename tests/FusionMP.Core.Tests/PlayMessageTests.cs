@@ -17,7 +17,7 @@ namespace FusionMP.Core.Tests
         static string Hex(IMessage m) => Convert.ToHexString(MessageCodec.ToPayload(m)).ToLowerInvariant();
         static IMessage Raw(MsgType t, string hex) => MessageCodec.Decode(new Frame(t, 1, 2, Convert.FromHexString(hex)));
 
-        const string GoldenRequest = "05000000" + "0700" + "01" + "02000000" + "01" + "0300" + "0400" + "09000000";
+        const string GoldenRequest = "05000000" + "0700" + "01" + "02000000" + "01" + "0300" + "0400" + "09000000" + "00";
         const string GoldenReply = "05000000" + "0700" + "02" + "09000000";
         const string GoldenPackets = "05000000" + "0100" + "02000000" + "01" + "96000000" + "0000f040" + "00000000" + "01000000" + "00000000" + "00000000";
 
@@ -62,7 +62,8 @@ namespace FusionMP.Core.Tests
         [Test]
         public static void Play_HostileValues_Refused()
         {
-            Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "0e" + GoldenRequest.Substring(14)));  // kind 14
+            Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "11" + GoldenRequest.Substring(14)));  // kind 17 (TowerUpgrade, 16, is the last one)
+            Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, GoldenRequest.Length - 2) + "05"));          // facing 5
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 12) + "00" + GoldenRequest.Substring(14)));  // kind 0
             Check.Throws<FrameException>(() => Raw(MsgType.ActionRequest, GoldenRequest.Substring(0, 22) + "02" + GoldenRequest.Substring(24)));  // extra 2
             Check.Throws<FrameException>(() => Raw(MsgType.ActionReply, "05000000" + "0700" + "0c" + "09000000"));                              // reason 12 (HostBusy, 11, is the last one)

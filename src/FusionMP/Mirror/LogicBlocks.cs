@@ -33,7 +33,13 @@ namespace FusionMP.Mirror
             // The other shoot events of Shooter (AnimShoot2 is the second shot, OnShoot the shoot hook).
             "AnimShoot2", "OnShoot",
             // Leigon's end clip calls Plant.Die from this event (review).
-            "AnimDie" };
+            "AnimDie",
+            // Explosions and blows (effect sync 2026-12-09): the host's animator trigger plays the clip here too, and its
+            // event would run the lawn logic again (DoomShroom.AnimExplode -> BoardAction.SetDoom: damage, the pit, the
+            // cloud; Blover.AnimBlow -> FogMgr.Blown and DoomBlover's state). The host sends what they show (the effects,
+            // sounds and shakes, and FogMgr.Blown as FogBlown).
+            "AnimExplode", "Explode", "DieExplode", "ExplodeOnContact", "PlantExplode",
+            "AnimBlow", "AnimStartBlow", "BlowZombie", "BlowEffect" };
 
         /// <summary>A real scan finds hundreds of methods; far fewer means the scan is broken, and a friend must not play with a live lawn.</summary>
         public const int MinTargets = 200;
@@ -42,8 +48,14 @@ namespace FusionMP.Mirror
             typeof(Il2Cpp.CoinSun), typeof(Il2Cpp.CoinMoney), typeof(Il2Cpp.GridItem),
             typeof(Il2Cpp.ZombieBattleManager), typeof(Il2Cpp.ChessManager), typeof(Il2Cpp.Game2048Manager) };   // its own keys and zombie must not run on a friend
 
+        static readonly Type[] HelperBases = { typeof(Il2Cpp.LittleFly), typeof(Il2Cpp.IFVWingman), typeof(Il2Cpp.BigStar), typeof(Il2Cpp.LittleSquash),
+            typeof(Il2Cpp.LittleCabbageSquash), typeof(Il2Cpp.Bucket), typeof(Il2CppZenGarden.GardenPrize), typeof(Il2Cpp.ZombieBall) };
+        static readonly Type[] StartBlocked = { typeof(Il2Cpp.LittleCabbageSquash), typeof(Il2Cpp.Bucket), typeof(Il2CppZenGarden.GardenPrize) };
+        /// <summary>Not blocked on a helper: Unity's setup calls, and Bigger (a ZombieBall's grow-in scale, the look only).</summary>
+        static readonly string[] HelperSetup = { "Awake", "Start", "OnEnable", "OnDisable", "OnDestroy", "Bigger" };
+
         static readonly List<(MethodBase Method, MethodInfo Prefix)> _patched = new List<(MethodBase, MethodInfo)>();
-        static HarmonyMethod? _prefix, _sharedPrefix, _noCreate, _noDie;
+        static HarmonyMethod? _prefix, _sharedPrefix, _noCreate, _noEffect, _noDie, _noSound, _noDrop;
 
         public static bool Applied => _complete;
         static bool _complete;
@@ -61,12 +73,32 @@ namespace FusionMP.Mirror
         /// <summary>Set by the friend mirror while it makes something itself (a host spawn, a host particle or number).</summary>
         [ThreadStatic] public static bool MirrorCall;
 
-        /// <summary>On the create functions, particles and damage numbers: while a friend's lawn is blocked, only the mirror
-        /// makes them; the host's messages are the only source (first visuals run: an animation event the blocks missed
-        /// made suns). Anything else is refused and logged, so a missed path shows instead of acting.</summary>
-        static bool NoCreate(MethodBase __originalMethod)
+        /// <summary>Set by the friend mirror only while it replays a host effect (a particle, a damage number, a shake). The
+        /// effect makers need this, not <see cref="MirrorCall"/>: a mirror create or upgrade runs game code that makes its own
+        /// effects (Plant.Upgrade calls ParticleManager.Spawn) while the host sends its copy of them (review: shown twice).</summary>
+        [ThreadStatic] public static bool EffectReplay;
+
+        /// <summary>Effects a mirror create or upgrade tried to make and was refused (the host's copy of each comes).</summary>
+        public static int EffectsInMirrorCalls { get; private set; }
+
+        /// <summary>On the create functions: while a friend's lawn is blocked, only the mirror makes them; the host's messages
+        /// are the only source (first visuals run: an animation event the blocks missed made suns). Anything else is refused
+        /// and logged, so a missed path shows instead of acting.</summary>
+        static bool NoCreate(MethodBase __originalMethod) => Guard(Core.Mirror.GuardKind.Create, __originalMethod);
+
+        /// <summary>On the effect makers (particles, damage numbers, the screen shake): only a host effect's replay runs one.</summary>
+        static bool NoEffect(MethodBase __originalMethod) => Guard(Core.Mirror.GuardKind.Effect, __originalMethod);
+
+        /// <summary>On a zombie's drop makers (DropGardenPlant, DropItem ...): never on a blocked friend, not even inside a mirror
+        /// call (6 players 2026-12-10: a burnt zombie's replay dropped a gift box on the friend alone).</summary>
+        static bool NoDrop(MethodBase __originalMethod) => Guard(Core.Mirror.GuardKind.Drop, __originalMethod);
+
+        static bool Guard(Core.Mirror.GuardKind kind, MethodBase __originalMethod)
         {
-            if (!Blocking || MirrorCall) return true;
+            if (Core.Mirror.FriendGuard.Runs(kind, Blocking, MirrorCall, EffectReplay)) return true;
+            // Expected: a mirror create or upgrade reaching an effect maker (the host sends that effect). Counted apart from
+            // the friend's own logic acting, which is a missed block.
+            if (MirrorCall) { if (EffectsInMirrorCalls++ < 5) MpLog.I.Debug(LogCat.SPAWN, "friend: " + __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name + " inside a mirror create or upgrade; skipped (the host sends its effect)"); return false; }
             if (CreatesSkipped++ < 20) MpLog.I.Warn(LogCat.SPAWN, "friend: the game tried to run " + __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name + " by itself" + (Allow ? " (inside a damage visual)" : "") + "; skipped");
             return false;
         }
@@ -80,12 +112,29 @@ namespace FusionMP.Mirror
             return false;
         }
 
-        static readonly (Type, string)[] CreateFns = {
-            (typeof(Il2Cpp.CreatePlant), "SetPlant"), (typeof(Il2Cpp.CreateZombie), "SetZombie"), (typeof(Il2Cpp.CreateZombie), "SetZombieWithMindControl"),
-            (typeof(Il2Cpp.CreateBullet), "SetBullet"), (typeof(Il2Cpp.CreateItem), "SetCoin"), (typeof(Il2Cpp.CreateMower), "SetMower"),
-            (typeof(Il2Cpp.GridItem), "SetGridItem"), (typeof(Il2Cpp.Lawnf), "SetAward"),
-            // The host sends its particles and damage numbers (HostVisuals): a damage visual here must not add its own.
-            (typeof(Il2Cpp.ParticleManager), "SetParticle"), (typeof(Il2Cpp.NumberPopManager), "SetPopUp") };
+        /// <summary>Own lawn sounds kept silent on this friend (the host's come as visuals), per level (FriendMirror logs it).</summary>
+        public static int SoundsSilenced;
+
+        /// <summary>GameAPP.PlaySound on a friend: its own lawn code is silent while blocked; the mirror's replays, its own
+        /// clicks and menus (SoundScope) and its own win show play (SoundRule).</summary>
+        static bool NoSound()
+        {
+            if (Core.Mirror.SoundRule.FriendPlays(Blocking, SoundScope.Replay, SoundScope.UiDepth, SoundScope.LawnDepth, TrophyShow.Playing || FusionMP.Level.EndingShow.Active, SoundScope.Ready)) return true;
+            SoundsSilenced++;
+            return false;
+        }
+
+        // (type, name, argument types or null when the name is unique, effect maker)
+        static readonly (Type, string, Type[]?, bool)[] CreateFns = {
+            (typeof(Il2Cpp.CreatePlant), "SetPlant", null, false), (typeof(Il2Cpp.CreateZombie), "SetZombie", null, false), (typeof(Il2Cpp.CreateZombie), "SetZombieWithMindControl", null, false),
+            (typeof(Il2Cpp.CreateBullet), "SetBullet", null, false), (typeof(Il2Cpp.CreateItem), "SetCoin", null, false), (typeof(Il2Cpp.CreateMower), "SetMower", null, false),
+            (typeof(Il2Cpp.GridItem), "SetGridItem", null, false), (typeof(Il2Cpp.Lawnf), "SetAward", null, false),
+            // The host sends its particles and damage numbers (HostVisuals): a damage visual, create or upgrade here must not
+            // add its own (NoEffect).
+            (typeof(Il2Cpp.ParticleManager), "SetParticle", null, true), (typeof(Il2Cpp.NumberPopManager), "SetPopUp", null, true),
+            // 4.2's other particle path and the screen shake (effect sync 2026-12-09): the host sends them too.
+            (typeof(Il2Cpp.ParticleManager), "Spawn", HostVisuals.SpawnTypeArgs, true), (typeof(Il2Cpp.ParticleManager), "Spawn", HostVisuals.SpawnPrefabArgs, true),
+            (typeof(Il2Cpp.ScreenShake), "TriggerShake", null, true) };
         // Damage and death are the host's: every Die and TakeDamage of the zombie and plant classes is guarded too (Apply).
 
         // Native class pointer -> is it a lawn class (Bases, GameLose, BoardVictory or a subclass). Main thread only.
@@ -162,6 +211,22 @@ namespace FusionMP.Mirror
                     // while only void methods were taken (visuals run 2: the friend's shoot animation fired peas).
                     if (((m.ReturnType == typeof(void) && PerFrame.Contains(m.Name)) || Events.Contains(m.Name)) && !m.IsAbstract && !m.ContainsGenericParameters) list.Add(m);
             }
+            // Helpers (missing effects 2026-12-10): a plant's flies, wingman, little squashes, doom star and items are mirrored
+            // as Helper entities; on a friend they only move where the host's are. Their own steering, shooting, crashing and
+            // clicks are the host's (LittleCabbageSquash does its damage in Start; a Bucket or a prize registers in Start).
+            foreach (var t in types)
+            {
+                if (t == null || !HelperBases.Any(b => b.IsAssignableFrom(t))) continue;
+                // Every method of its own but its setup: animation events (LittleSquash.AnimCrash, CrashEvent, LastEvent ...) would
+                // explode and shoot here (review 2026-12-10: names in a list miss some). Property accessors stay (fields only).
+                foreach (var m in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (m.IsSpecialName || m.IsAbstract || m.ContainsGenericParameters || m.IsConstructor) continue;
+                    if (HelperSetup.Contains(m.Name) && !(m.Name == "Start" && StartBlocked.Any(b => b.IsAssignableFrom(t)))) continue;
+                    if (m.DeclaringType != t) continue;
+                    list.Add(m);
+                }
+            }
             // Lose and victory checks run outside the entities' own methods.
             void Add(Type t, string n) { try { var m = AccessTools.Method(t, n); if (m != null) list.Add(m); else Failed.Add(t.Name + "." + n + " (not found)"); } catch (Exception ex) { Failed.Add(t.Name + "." + n + ": " + ex.Message); } }
             Add(typeof(Il2Cpp.GameLose), "HandleGameLose");
@@ -172,6 +237,17 @@ namespace FusionMP.Mirror
             // The wave driver: it moves theWave and enermyCount on a friend by itself (run 4: the counter showed 3 against
             // the host's 1). Waves are the host's; the friend copies the numbers from the host's board state.
             Add(typeof(Il2Cpp.Board), "NewZombieUpdate");
+            // A plant's fertilizer gift: an animation event on a child component (not a Plant, so not in Bases). A friend
+            // plays the plant's animation too, and made a second bag by itself (6 players, 2026-12-10); the host's comes
+            // over as a helper.
+            Add(typeof(Il2Cpp.GiveFertilize), "AnimGive");
+            // Dr. Zomboss (level 77, 144; 2026-12-10): its animation states call these (Boss_headLeave.OnStateExit calls
+            // Skill: the next attack, a fire or ice ball, the bungee marks). A friend's boss plays the host's animation, so
+            // its own choices showed (an ice ball on the host, a fire ball on the friend). The host's decisions come over.
+            foreach (var bn in new[] { "Skill", "SetBungi", "AnimBungi", "AnimSpawn", "AnimPutBall", "AnimRv", "AnimCrash", "FootCrash",
+                                       "RvPositionUpdate", "DieExplode", "DieAnimOver", "DriverDie", "BossUpdate", "SpawnUpdate", "HeadUpdate" })
+                Add(typeof(Il2Cpp.ZombieBoss), bn);
+            Add(typeof(Il2Cpp.ZombieBoss2), "AnimRv");
             // The mirrored win trophy: it moves by the host's positions, and a friend's click must not run the win
             // (Clicked leaves the level for the next menu).
             Add(typeof(Il2Cpp.PrizeMgr), "Update");
@@ -280,9 +356,21 @@ namespace FusionMP.Mirror
             }
             // The create functions refuse inside a mirror call (Allow); the mirror's own creates run outside one.
             _noCreate ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoCreate), BindingFlags.Static | BindingFlags.NonPublic));
+            _noEffect ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoEffect), BindingFlags.Static | BindingFlags.NonPublic));
             // Every Die and TakeDamage of every zombie and plant class, the base and each override (each is its own native
             // method; review: 84 TakeDamage overrides skip the base, and Leigon.AnimDie calls Plant.Die).
-            var guarded = CreateFns.Select(x => (x.Item1, x.Item2, (MethodBase?)null)).ToList();
+            _noDie ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoDie), BindingFlags.Static | BindingFlags.NonPublic));
+            _noDrop ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoDrop), BindingFlags.Static | BindingFlags.NonPublic));
+            _noSound ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoSound), BindingFlags.Static | BindingFlags.NonPublic));
+            var guarded = new List<(Type, string, MethodBase?, HarmonyMethod)>();
+            foreach (var (ft, fn, fa, effect) in CreateFns)
+            {
+                MethodBase? fm = null;
+                try { fm = fa == null ? AccessTools.Method(ft, fn) : AccessTools.Method(ft, fn, fa); } catch (Exception ex) { Failed.Add(ft.Name + "." + fn + " (create guard lookup): " + ex.Message); continue; }
+                guarded.Add((ft, fn, fm, effect ? _noEffect : _noCreate));
+            }
+            // Lawn sounds (effect sync): the host sends them, this copy's own lawn code stays silent.
+            guarded.Add((typeof(Il2Cpp.GameAPP), "PlaySound", AccessTools.Method(typeof(Il2Cpp.GameAPP), "PlaySound", new[] { typeof(int), typeof(float), typeof(float) }), _noSound));
             try
             {
                 Type[] zt;
@@ -290,12 +378,16 @@ namespace FusionMP.Mirror
                 foreach (var t in zt.Where(t => t != null && (typeof(Il2Cpp.Zombie).IsAssignableFrom(t) || typeof(Il2Cpp.Plant).IsAssignableFrom(t))))
                     foreach (var dm in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                                  .Where(x => (x.Name == "Die" || x.Name == "TakeDamage") && !x.IsAbstract && !x.ContainsGenericParameters))
-                        guarded.Add((t, dm.Name, dm));
+                        guarded.Add((t, dm.Name, dm, _noDie));
             }
             catch (Exception ex) { Failed.Add("Die/TakeDamage guards: " + ex.Message); }
+            // A zombie's drops (Die calls DropGardenPlant and DropItem; DropItem the card, award and wheat drops). Not DropArmor:
+            // that is the falling armor's look, which damage visuals make.
+            foreach (var dn in new[] { "DropGardenPlant", "DropItem", "DropKilledAward", "ShootingDropSun", "DropWheat", "DropCardInRandomTravel", "DropCard" })
+                guarded.Add((typeof(Il2Cpp.Zombie), dn, null, _noDrop));
             var guardAddrs = new HashSet<IntPtr>();
             _total = targets.Count + guarded.Count;
-            foreach (var (ct, cn, known) in guarded)
+            foreach (var (ct, cn, known, guard) in guarded)
             {
                 _done++;
                 yield return true;
@@ -306,7 +398,6 @@ namespace FusionMP.Mirror
                     if (NativeCode.IsEmpty(ca)) continue;
                     if (ca != IntPtr.Zero && !guardAddrs.Add(ca)) continue;   // a folded body already guarded
                     var real = ca != IntPtr.Zero && byAddr.TryGetValue(ca, out var other) ? other : cm;   // one detour per address
-                    var guard = known != null ? (_noDie ??= new HarmonyMethod(typeof(LogicBlocks).GetMethod(nameof(NoDie), BindingFlags.Static | BindingFlags.NonPublic))) : _noCreate;
                     h.Patch(real, prefix: guard);
                     _patched.Add((real, guard.method));
                     if (ca != IntPtr.Zero) byAddr[ca] = real;

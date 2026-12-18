@@ -118,7 +118,7 @@ namespace FusionMP.TestMode
                 if (Il2Cpp.TypeMgr.IsPot(t)) pot.Add(i + ":" + t);
             }
             int free = from; while (used.Contains(free)) free++;
-            return new Dictionary<string, object?> { ["water"] = water, ["lily"] = lily, ["pot"] = pot, ["free"] = free, ["maxUsed"] = used.Max(), ["count"] = used.Count };
+            return new Dictionary<string, object?> { ["water"] = water, ["lily"] = lily, ["pot"] = pot, ["all"] = used.OrderBy(x => x).ToList(), ["free"] = free, ["maxUsed"] = used.Max(), ["count"] = used.Count };
         }
 
         static List<string> Bank() => GameCalls.ReadBank().Select(p => p.Plant + (p.IsExtra ? "x" : "")).ToList();

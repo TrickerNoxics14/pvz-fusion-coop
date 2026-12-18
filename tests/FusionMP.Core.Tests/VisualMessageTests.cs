@@ -26,7 +26,7 @@ namespace FusionMP.Core.Tests
                 VisualEvent.ZombieFlash(9),
                 VisualEvent.PlantFlash(10),
                 VisualEvent.Particle(33, 4.5f, -1.25f, 2, true, 0.75f),
-                VisualEvent.Effect(57, -2.5f, 1.5f, -3f, 4, true),
+                VisualEvent.Effect(57, -2.5f, 1.5f, -3f, 4, true, new VisualRot(0f, 0f, 0f, 1f)),
                 VisualEvent.Pop(5.5f, 0.5f, "20", 0xFF8000FFu, 1),
                 VisualEvent.Buff(11, 3, true, 4.5f, 0.5f),
                 VisualEvent.Buff(11, 3, false, 0f, 0f),

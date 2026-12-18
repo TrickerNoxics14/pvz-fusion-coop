@@ -78,16 +78,18 @@ class Late(play.Play):
         check(any(p["row"] == 2 and p["col"] == 2 and p["owner"] != 0 for p in self.call("P1", "play")["plants"]), "the latecomer's plant is on P1, owned by it")
 
         self.step(4)
-        self.call("P2", "leave")
-        until("P1 waits and pauses", 15, lambda: (lambda w: (None if w["for"] == ["Bob"] and w["timeScale"] == 0 else str(w), w))(self.waiting()))
+        # The connection dies with no goodbye (a crash or a lost line): the host waits for the friend. A friend who presses Leave
+        # on purpose no longer holds the host (co-op menus goal 11), so the drop is made with drop-link.
+        self.call("P2", "drop-link")
+        until("P1 waits and pauses", 40, lambda: (lambda w: (None if w["for"] == ["Bob"] and w["timeScale"] == 0 else str(w), w))(self.waiting()))
         self.soft("shot", lambda: self.shots("waiting"))
         cards = self.join_late("rejoin", [])
         check(sorted(cards) == [0, 3], f"P2 got its cards back without picking ({cards})")
         self.plant_by_click(0, 3, 2)
 
         self.step(5)
-        self.call("P2", "leave")
-        until("P1 waits again", 15, lambda: (None if self.waiting()["for"] else "not waiting", None))
+        self.call("P2", "drop-link")   # a lost connection (a deliberate Leave no longer holds the host)
+        until("P1 waits again", 40, lambda: (None if self.waiting()["for"] else "not waiting", None))
         self.call("P1", "continue-without")
         until("P1 runs again", 10, lambda: (lambda w: (None if not w["for"] and w["timeScale"] > 0 else str(w), w))(self.waiting()))
         self.soft("shot", lambda: self.shots("continued"))

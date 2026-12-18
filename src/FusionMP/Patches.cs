@@ -16,6 +16,23 @@ namespace FusionMP
         public static IReadOnlyDictionary<string, bool> Results { get { lock (Lock) return new Dictionary<string, bool>(Map); } }
         public static int FailedCount { get { lock (Lock) return Map.Count(kv => !kv.Value); } }
 
+        static readonly HashSet<MethodBase> Prepared = new HashSet<MethodBase>();
+
+        /// <summary>
+        /// Compiles a hook method at start-up instead of at its first call. Seen 2026-12-11 (Floating Pot add-on): a hook's
+        /// first call came inside the game's own Board.Start, and compiling it right there never finished, so the game froze;
+        /// compiled at load, the same steps passed every time. Only when it is compiled changes, not what the hook does. A
+        /// method that cannot be compiled early is logged and left as it was.
+        /// </summary>
+        static void Prepare(HarmonyMethod? hm, string name)
+        {
+            var m = hm?.method;
+            if (m == null || m.IsGenericMethodDefinition || m.DeclaringType == null || m.DeclaringType.ContainsGenericParameters) return;
+            lock (Lock) { if (!Prepared.Add(m)) return; }
+            try { System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "could not compile " + m.DeclaringType.Name + "." + m.Name + " early (for " + name + "): " + ex.Message); }
+        }
+
         public static bool TryPatch(HarmonyLib.Harmony h, MethodBase? target, string name, HarmonyMethod? prefix = null, HarmonyMethod? postfix = null, bool exclusive = false, HarmonyMethod? finalizer = null)
         {
             try
@@ -36,6 +53,8 @@ namespace FusionMP
                 // On disk before the detour is made: a crash inside Patch names its hook in the log (startup only, ~200 flushes).
                 MpLog.I.Info(LogCat.PATCH, "patching " + name + " at 0x" + NativeCode.Address(target).ToString("X"));
                 MpLog.I.Flush();
+                // Compile the hook's own code now, at start-up (see Prepare): the first call must not be the first compile.
+                Prepare(prefix, name); Prepare(postfix, name); Prepare(finalizer, name);
                 if (finalizer == null) h.Patch(target, prefix, postfix);
                 else
                 {

@@ -13,7 +13,7 @@ namespace FusionMP.TestMode
             var done = FusionMP.Level.Completion.Copy(LevelType.Advanture, Core.Progress.CatchUp.Length);
             return new Dictionary<string, object?>
             {
-                ["round"] = GameAPP.advantureZhouMu, ["current"] = GameAPP.advantureLevel,
+                ["round"] = GameAPP.advantureZhouMu, ["towerLevel"] = GameAPP.towerLevel, ["money"] = GameAPP.theMoneyCount, ["current"] = GameAPP.advantureLevel,
                 ["done"] = Enumerable.Range(0, done.Length).Where(i => done[i]).ToArray(),
                 ["length"] = done.Length,
                 ["unlocked"] = FusionMP.Level.GameCalls.ReadUnlocked(),
@@ -23,6 +23,8 @@ namespace FusionMP.TestMode
 
         public static Dictionary<string, object?> Set(int round, int current, string done)
         {
+            // Replace, not add: a leftover mark 45 on round 1 is a state the game never has, which CatchUp.Valid rightly rejects.
+            for (int i = 1; i < FusionMP.Core.Progress.CatchUp.Length; i++) FusionMP.Level.Completion.Mark(LevelType.Advanture, i, false);
             foreach (var s in done.Split(',', StringSplitOptions.RemoveEmptyEntries)) FusionMP.Level.Completion.Mark(LevelType.Advanture, int.Parse(s));
             GameAPP.advantureLevel = current;
             GameAPP.advantureZhouMu = round;

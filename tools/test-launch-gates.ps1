@@ -143,10 +143,10 @@ try {
 
     # ---- which processes -Kill may stop without a record ----
     $found = Get-CopyProcesses @((G 1 'C:\Games\PvZF_MP\P1\PlantsVsZombiesRH.exe'), (G 2 'c:\games\pvzf_mp\p4\PlantsVsZombiesRH.exe'),
-        (G 3 'C:\Games\PvZF_MP\_base\PlantsVsZombiesRH.exe'), (G 4 'C:\Games\PvZF_MP\P5\PlantsVsZombiesRH.exe'),
+        (G 3 'C:\Games\PvZF_MP\_base\PlantsVsZombiesRH.exe'), (G 4 'C:\Games\PvZF_MP\P7\PlantsVsZombiesRH.exe'),
         (G 5 'C:\Games\PvZFusion_CoopTest\PlantsVsZombiesRH.exe'), (G 6 'C:\Games\PvZF_MP_other\P1\PlantsVsZombiesRH.exe'),
         (G 7 $null), (G 8 'C:\Games\PvZF_MP\P1\..\..\Own\PlantsVsZombiesRH.exe')) 'PlantsVsZombiesRH' 'C:\Games\PvZF_MP'
-    Check (($found.Id -join ',') -eq '1,2') 'only games inside <root>\P1..P4 are ours to stop'
+    Check (($found.Id -join ',') -eq '1,2') 'only games inside <root>\P1..P6 are ours to stop'
     Check (@(Get-CopyProcesses @((G 1 'C:\Games\PvZF_MP\P1\x.exe')) 'PlantsVsZombiesRH' 'C:\Games').Count -eq 0) 'a root passed one level too high stops nothing'
 
     # ---- preflight: a copy starts only when it cannot touch the owner's save ----
@@ -174,7 +174,7 @@ try {
     Set-Content -LiteralPath $cfg -Value '{"id":'
     Check ((Problems 'P1').Count -eq 1) 'an unreadable testcopy.json is refused'
     Set-Content -LiteralPath $cfg -Value '{"id":"P1"}'
-    foreach ($bad in 'P5', 'p1', '..\P1', '_base', 'P1\..\_base') { Check (((Problems $bad) -join ' ') -match 'not a test copy name') "copy name '$bad' is refused" }
+    foreach ($bad in 'P7', 'P0', 'p1', '..\P1', '_base', 'P1\..\_base') { Check (((Problems $bad) -join ' ') -match 'not a test copy name') "copy name '$bad' is refused" }
     $running = G 42 (Join-Path $p1 'PlantsVsZombiesRH.exe')
     Check (((Problems 'P1' @($running)) -join ' ') -match 'already running \(pid 42\)') 'a copy that is already running is not started again'
 

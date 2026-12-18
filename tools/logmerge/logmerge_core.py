@@ -108,9 +108,9 @@ def _estimate(files):
 
 
 def _copy_folder(folder):
-    """P1..P4 when the log folder belongs to a test copy, else None."""
+    """P1..P6 when the log folder belongs to a test copy, else None."""
     for part in reversed(os.path.normpath(folder).split(os.sep)):
-        if re.fullmatch(r"P[1-4]", part, re.IGNORECASE):
+        if re.fullmatch(r"P[1-6]", part, re.IGNORECASE):
             return part
     return None
 

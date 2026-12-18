@@ -216,6 +216,205 @@ namespace FusionMP.Play
             finally { _applying = false; }
         }
 
+        // ---------------------------------------------------------------- Odyssey Investment's mode box (WarningMenu_travel)
+
+        /// <summary>The box's two choices: Casual (WarningMenu.Cancel, the button "Normal") and Challenge (EnableChallengeMode).</summary>
+        public const string ModeCasual = "1: Casual Mode", ModeChallenge = "Challenge Mode";
+        static WarningMenu? _warn;
+
+        /// <summary>Owner 2026-12-10 ("Do 3"): everyone votes Casual or Challenge; the host's game applies the winner with the
+        /// box's own button call (Challenge gives the run its buffs and debuffs: the host's game only).</summary>
+        static void ModeFrame(Core.Session.HostSession h, WarningMenu menu, byte[] present)
+        {
+            _warn = menu;
+            // The box's own rules text (it changes: after a Challenge click it shows the Hard Mode rules to confirm); friends
+            // read it in their vote box, so it goes with the Challenge option, and a new text is a new vote.
+            var rules = Labels(menu.gameObject).FirstOrDefault(t => t.gameObject.activeInHierarchy && (t.text ?? "").Length > 40)?.text ?? "";
+            rules = Regex.Replace(Regex.Replace(rules, "<.*?>", " "), @"\s+", " ").Trim();
+            string key = "mode\n" + menu.GetInstanceID() + "\n" + rules;
+            if (key != _key)
+            {
+                _key = key; _voteId++; _skipless = true;
+                _options = new[] { ModeCasual, Core.Logging.TextLimit.Utf8(ModeChallenge + Sep + rules, 400) };
+                _vote = new ModifierVote(_options.Length, Net.NowMs());
+                MpLog.I.Info(LogCat.INPUT, $"mode vote {_voteId}: {present.Length} voters");
+            }
+            while (h.Casts.Count > 0)
+            {
+                var (player, c) = h.Casts.Dequeue();
+                if (c.VoteId == _voteId && c.Option < _options.Length) { _vote!.Cast(player, c.Option); MpLog.I.Info(LogCat.INPUT, $"mode vote {_voteId}: player {player} chose option {c.Option}"); }
+            }
+            long now = Net.NowMs();
+            var counts = _vote!.Counts(present);
+            var ballot = new ModifierBallot(h.LevelSeq, _voteId, _options, counts, (byte)_vote.Waiting(present), (byte)_vote.SecondsLeft(now)) { Votes = _vote.Picks(present) };
+            var buttons = new List<GameObject>();
+            foreach (var name in new[] { "Normal", "Challenge" }) { var t = menu.transform.Find(name); if (t != null) buttons.Add(t.gameObject); }
+            if (buttons.Count == 2) ShowDots(menu, buttons, null, ballot.Votes);
+            string state = $"{_voteId}:{string.Join(",", counts)}:{ballot.Waiting}:{ballot.Seconds}:{string.Join(",", present)}";
+            if (state != _sent) { _sent = state; h.SendMirror(ballot); }
+            ShowHostLine(counts, ballot.Waiting, ballot.Seconds);
+            var winner = _vote.Result(present, now, Dice);
+            if (winner == null) { _decideAt = 0; return; }
+            if (_decideAt == 0) { _decideAt = now + ShowMs; return; }
+            if (now < _decideAt) return;
+            _decideAt = 0;
+            MpLog.I.Info(LogCat.INPUT, $"mode vote {_voteId}: {(winner.Value == 1 ? "Challenge" : "Casual")} wins ({string.Join(",", counts)})");
+            _done = _key;
+            EndHost();
+            _applying = true;
+            // The winning button's own click (its clickEvent: the mode call and whatever else the game's button does).
+            try
+            {
+                var bt = menu.transform.Find(winner.Value == 1 ? "Challenge" : "Normal");
+                var ub = bt != null ? bt.GetComponent<UIButton>() : null;
+                if (ub != null && ub.clickEvent != null) ub.clickEvent.Invoke();
+                else if (winner.Value == 1) menu.EnableChallengeMode(); else menu.Cancel();
+            }
+            finally { _applying = false; _warn = null; }
+        }
+
+        /// <summary>The host's click on Casual or Challenge while the vote runs is a vote.</summary>
+        static bool ModeCasualPre(WarningMenu __instance) => ModeClick(__instance, 0);
+        static bool ModeChallengePre(WarningMenu __instance) => ModeClick(__instance, 1);
+        static bool ModeClick(WarningMenu menu, int option)
+        {
+            if (_applying) return true;   // the vote's own call (the host applying the winner, a friend closing its box)
+            // A friend's own box: its click is a vote sent to the host, never its own mode (before the ballot came: nothing;
+            // Challenge's buffs are the host's game's, review 2026-12-11).
+            if (Net.Join != null) { if (Net.Join.Ballot is { } jb && IsModeBallot(jb.Options)) Choose(option); return false; }
+            if (_vote == null || _applying || _warn == null || _warn.Pointer != menu.Pointer) return true;
+            _vote.Cast(ModifierVote.HostId, option);
+            MpLog.I.Info(LogCat.INPUT, $"mode vote: the host chose option {option}");
+            return false;
+        }
+
+        // ---------------------------------------------------------------- Odyssey Investment's modifier pick (TravelInvestMenu)
+
+        static TravelInvestMenu? _invest;
+        static float _nextDrop;
+        static int _droppedMode;
+        static List<TravelBuffOptionButton> _investCards = new List<TravelBuffOptionButton>();
+        public const string InvestTag = "[Investment] ";
+
+        /// <summary>The investment cards at the start of round 2 (owner 2026-12-10): everyone votes, the host's game takes the
+        /// winner with the menu's own SelectBuff. The host's reroll changes the cards (a new vote). No skip: the game has none.</summary>
+        static void InvestFrame(Core.Session.HostSession h, TravelInvestMenu menu, byte[] present)
+        {
+            _invest = menu;
+            var opts = menu.options;
+            var cards = new List<TravelBuffOptionButton>();
+            for (int i = 0; opts != null && i < opts.Count; i++) if (opts[i] != null && opts[i].gameObject.activeInHierarchy) cards.Add(opts[i]);
+            cards = cards.OrderBy(c => c.transform.position.x).ToList();
+            if (cards.Count == 0 || cards.Count >= ModifierBallot.MaxOptions) return;
+            var texts = cards.Select(CardText).ToArray();
+            if (texts.Any(t => t.Length == 0)) return;
+            string key = "invest\n" + string.Join("\n", texts);
+            if (key == _done) return;
+            if (key != _key)
+            {
+                _key = key; _voteId++; _skipless = true;
+                _investCards = cards;
+                _options = texts.Select(t => InvestTag + t).ToArray();
+                _vote = new ModifierVote(_options.Length, Net.NowMs());
+                MpLog.I.Info(LogCat.INPUT, $"invest vote {_voteId}: {cards.Count} cards, {present.Length} voters");
+            }
+            while (h.Casts.Count > 0)
+            {
+                var (player, c) = h.Casts.Dequeue();
+                if (c.VoteId == _voteId && c.Option < _options.Length) { _vote!.Cast(player, c.Option); MpLog.I.Info(LogCat.INPUT, $"invest vote {_voteId}: player {player} chose option {c.Option}"); }
+            }
+            long now = Net.NowMs();
+            var counts = _vote!.Counts(present);
+            var picks = _vote.Picks(present);
+            var ballot = new ModifierBallot(h.LevelSeq, _voteId, _options, counts, (byte)_vote.Waiting(present), (byte)_vote.SecondsLeft(now)) { Votes = picks };
+            ShowDots(menu, _investCards.Select(c => c.gameObject).ToList(), null, picks);
+            string state = $"{_voteId}:{string.Join(",", counts)}:{ballot.Waiting}:{ballot.Seconds}:{string.Join(",", present)}";
+            if (state != _sent) { _sent = state; h.SendMirror(ballot); }
+            ShowHostLine(counts, ballot.Waiting, ballot.Seconds);
+            var winner = _vote.Result(present, now, Dice);
+            if (winner == null) { _decideAt = 0; return; }
+            if (_decideAt == 0) { _decideAt = now + ShowMs; return; }
+            if (now < _decideAt) return;
+            _decideAt = 0;
+            MpLog.I.Info(LogCat.INPUT, $"invest vote {_voteId}: option {winner} wins ({string.Join(",", counts)})");
+            var pick = _investCards[winner.Value];
+            _done = _key;
+            EndHost();
+            _applying = true;
+            try { menu.SelectBuff(pick); }
+            finally { _applying = false; _invest = null; }
+        }
+
+        /// <summary>The host's click on an investment card while the vote runs is a vote; a friend's own menu is never used.</summary>
+        static bool InvestSelectPre(TravelInvestMenu __instance, TravelBuffOptionButton option)
+        {
+            if (_applying) return true;
+            if (Net.Join != null)   // a friend's own investment cards: never in a voted level (elsewhere the game's own)
+                return !(Net.Join.Level?.Enter is { } le && le.LevelType == 3 && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(le.LevelType, le.LevelNumber));
+            if (_vote == null || _invest == null || _invest.Pointer != __instance.Pointer) return true;
+            int i = _investCards.FindIndex(c => c != null && c.Pointer == option.Pointer);
+            if (i >= 0) { _vote.Cast(ModifierVote.HostId, i); MpLog.I.Info(LogCat.INPUT, $"invest vote: the host chose option {i}"); }
+            return false;
+        }
+
+        /// <summary>A friend's own investment menu (its own cards) goes: the host's cards are voted on in the vote box.</summary>
+        public static bool DropInvestMenu()
+        {
+            var menu = UnityEngine.Object.FindObjectOfType<TravelInvestMenu>();
+            if (menu == null || !menu.gameObject.activeInHierarchy) return false;
+            try
+            {
+                var ui = GameAPP.UIManager;
+                if (ui != null && InStack(ui, menu) == 2) ui.Pop();
+                else UnityEngine.Object.Destroy(menu.gameObject);
+                MpLog.I.Info(LogCat.LEVEL, "vote: the friend's own investment menu closed (the host's cards are voted on)");
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "vote: closing the friend's own investment menu: " + ex.Message); }
+            return true;
+        }
+
+        /// <summary>
+        /// A friend whose own choice menu went for a vote (the multiple-choice screen, Investment's mode box) kept the game's
+        /// Pause status that menu set: the game leaves it through the menu's own close, which a friend never runs (2026-12-10,
+        /// level 40: the friend's game stayed "Pause" while it mirrored the running level). Once no vote, no own menu and no
+        /// pause of the host's is left, it is the host's status again: running.
+        /// </summary>
+        static void ResumeAfterChoice()
+        {
+            if (!FusionMP.Mirror.FriendMirror.On || FusionMP.Mirror.FriendMirror.HostPaused || GameAPP.theGameStatus != GameStatus.Pause) return;
+            if (!(Net.Join?.Level?.Enter is { } le && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(le.LevelType, le.LevelNumber))) return;
+            if (PauseMenu.Instance != null && PauseMenu.Instance.gameObject.activeInHierarchy) return;
+            var mc = UnityEngine.Object.FindObjectOfType<MultipleChoiceMenu>();
+            if (mc != null && mc.gameObject.activeInHierarchy && !mc.poped) return;
+            if (UnityEngine.Object.FindObjectOfType<WarningMenu>() is { } w && w.gameObject.activeInHierarchy && w.GetInstanceID() != _droppedMode) return;
+            // Any other game menu open (settings from the pause menu, the almanac ...): its own close decides (review).
+            foreach (var bm in UnityEngine.Object.FindObjectsOfType<BaseMenu>())
+                if (bm != null && bm.gameObject.activeInHierarchy && bm.TryCast<InGameUI>() == null) return;
+            if (UnityEngine.Object.FindObjectOfType<TravelInvestMenu>() is { } im && im.gameObject.activeInHierarchy) return;
+            GameAPP.theGameStatus = GameStatus.InGame;
+            MpLog.I.Info(LogCat.LEVEL, "vote: the friend's game runs again after the vote (its own menu had paused it)");
+        }
+
+        static bool IsModeBallot(string[] options) => options.Length == 2 && options[0] == ModeCasual && options[1].StartsWith(ModeChallenge);
+
+        /// <summary>A friend never runs its own mode box: it goes, the vote box is theirs. True when one was there.</summary>
+        public static bool DropModeMenu()
+        {
+            var menu = UnityEngine.Object.FindObjectOfType<WarningMenu>();
+            if (menu == null || !menu.gameObject.activeInHierarchy) return false;
+            // Once per box: its Cancel destroys it at the end of the frame, and a second Cancel in the same frame took the
+            // game's HUD off the menu stack (2026-12-10).
+            if (menu.GetInstanceID() == _droppedMode) return true;
+            _droppedMode = menu.GetInstanceID();
+            // Closed by its own Casual call (Cancel: time back on, the box off the game's menu stack): a plain Destroy left the
+            // friend's clicks blocked (2026-12-10). The mode itself is the host's (EnableChallengeMode runs there only).
+            _applying = true;
+            try { menu.Cancel(); MpLog.I.Info(LogCat.LEVEL, "vote: the friend's own mode box closed (the vote replaces it)"); }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "vote: closing the friend's own mode box: " + ex.Message); try { UnityEngine.Object.Destroy(menu.gameObject); } catch { } }
+            finally { _applying = false; }
+            return true;
+        }
+
         /// <summary>A friend never plays the game's multiple-choice screen: it closes here, the vote box is theirs. True when one was there.</summary>
         public static bool DropChoiceMenu()
         {
@@ -250,6 +449,19 @@ namespace FusionMP.Play
                 MethodBase? target = null;
                 try { target = AccessTools.Method(typeof(MultipleChoiceMenu), "SelectWindow"); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup MultipleChoiceMenu.SelectWindow (vote): " + ex.Message); }
                 if (!Patches.TryPatch(h, target, "MultipleChoiceMenu.SelectWindow (vote)", new HarmonyMethod(typeof(VoteUi).GetMethod(nameof(SelectWindowPre), BindingFlags.Static | BindingFlags.NonPublic)))) failed("MultipleChoiceMenu.SelectWindow (vote)");
+            }
+            {
+                const string name = "TravelInvestMenu.SelectBuff (invest vote)";
+                MethodBase? target = null;
+                try { target = AccessTools.Method(typeof(TravelInvestMenu), "SelectBuff"); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
+                if (!Patches.TryPatch(h, target, name, new HarmonyMethod(typeof(VoteUi).GetMethod(nameof(InvestSelectPre), BindingFlags.Static | BindingFlags.NonPublic)))) failed(name);
+            }
+            foreach (var (method, prefix) in new[] { ("Cancel", nameof(ModeCasualPre)), ("EnableChallengeMode", nameof(ModeChallengePre)) })
+            {
+                string name = "WarningMenu." + method + " (mode vote)";
+                MethodBase? target = null;
+                try { target = AccessTools.Method(typeof(WarningMenu), method); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
+                if (!Patches.TryPatch(h, target, name, new HarmonyMethod(typeof(VoteUi).GetMethod(prefix, BindingFlags.Static | BindingFlags.NonPublic)))) failed(name);
             }
             foreach (var (method, prefix) in new[] { ("SelectBuff", nameof(BuyPre)), ("Exit", nameof(ExitPre)) })
             {
@@ -320,6 +532,10 @@ namespace FusionMP.Play
                 var who = h.Players.Select(p => p.Id).Where(id => id == ModifierVote.HostId || h.MirrorsTo(id)).ToArray();
                 var choice = who.Length > 1 ? UnityEngine.Object.FindObjectOfType<MultipleChoiceMenu>() : null;
                 if (choice != null && !choice.poped && choice.gameObject.activeInHierarchy) { ChoiceFrame(h, choice, who); return; }
+                var warn = who.Length > 1 ? UnityEngine.Object.FindObjectOfType<WarningMenu>() : null;
+                if (warn != null && warn.gameObject.activeInHierarchy) { ModeFrame(h, warn, who); return; }
+                var invest = who.Length > 1 ? UnityEngine.Object.FindObjectOfType<TravelInvestMenu>() : null;
+                if (invest != null && invest.gameObject.activeInHierarchy) { InvestFrame(h, invest, who); return; }
             }
             // Voters: the host and the friends who are in the running level and can see the box.
             var present = travel ? h.Players.Select(p => p.Id).Where(id => id == ModifierVote.HostId || h.MirrorsTo(id)).ToArray() : Array.Empty<byte>();
@@ -470,6 +686,8 @@ namespace FusionMP.Play
         static string _ownKey = "";
         static float _ownSince, _timeScaleBefore;
         static bool _ownFilled, _ownFailed;
+        /// <summary>This copy shows its own card screen for a vote (a friend's pause menu never opens over it).</summary>
+        internal static bool OwnScreenUp => _own != null;
 
         /// <summary>The friend's screen keeps the host's cards: no reshuffle of its own once filled.</summary>
         static bool RefreshPre() => !(Net.Join != null && _own != null && _ownFilled);
@@ -721,8 +939,16 @@ namespace FusionMP.Play
         {
             var b = Net.Join?.Ballot;
             var ui = InGameUI.Instance;
-            if (b == null || ui == null) { CloseOwn(); CloseBox(); _ownFailed = false; return; }
+            // Odyssey Investment: the mode and the investments are the host's (by vote); a friend's own box or menu goes when it
+            // shows (its game shows the mode box again each round). Once its level runs: the first box is how JoinDriver sees the start.
+            if (FusionMP.Mirror.FriendMirror.On && Net.Join?.Level?.Enter is { } le && le.LevelType == 3 && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(le.LevelType, le.LevelNumber) && Time.unscaledTime >= _nextDrop)
+            {
+                _nextDrop = Time.unscaledTime + 0.25f;
+                DropModeMenu(); DropInvestMenu();
+            }
+            if (b == null || ui == null) { CloseOwn(); CloseBox(); _ownFailed = false; ResumeAfterChoice(); return; }
             Level.LevelUi.HideWaiting();   // "the host paused" came first: the vote is what to show
+            if (IsModeBallot(b.Options)) DropModeMenu();
             bool shop = b.Options.Length > 0 && b.Options[b.Options.Length - 1] == CloseShop;
             if (shop ? OwnShop(b) : OwnScreen(b)) { CloseBox(); return; }
             string key = b.VoteId + "\n" + string.Join("\n", b.Options);
@@ -740,13 +966,13 @@ namespace FusionMP.Play
                 int n = b.Options.Length;
                 float rowH = Math.Min(130f, 850f / n), height = n * rowH + 190;
                 UiKit.Place(back, _box.transform, 0, 0, 1500, height);
-                UiKit.Label(tpl, back.transform, "Head", b.Options[n - 1] == CloseShop ? "Vote in the shop" : "Vote for a modifier", 0, height / 2 - 70, 900, 60, 42, TextAlignmentOptions.Center);
+                UiKit.Label(tpl, back.transform, "Head", b.Options[n - 1] == CloseShop ? "Vote in the shop" : IsModeBallot(b.Options) ? "Vote for the mode" : b.Options[0].StartsWith(InvestTag) ? "Vote for an investment" : "Vote for a modifier", 0, height / 2 - 70, 900, 60, 42, TextAlignmentOptions.Center);
                 for (int i = 0; i < n; i++)
                 {
                     int option = i;
                     float y = height / 2 - 160 - i * rowH;
                     var button = UiKit.Button(tpl, tpl.ButtonSmall, back.transform, "Vote" + i, Title(b.Options[i]), -520, y, 340, 96, 30, () => Choose(option));
-                    var text = b.Options[i] == "Skip" ? "Take no modifier." : Regex.Replace(Regex.Replace(b.Options[i], "<.*?>", " "), @"\s+", " ").Trim();
+                    var text = b.Options[i] == "Skip" ? "Take no modifier." : Regex.Replace(Regex.Replace(b.Options[i].Replace(Sep, ": "), "<.*?>", " "), @"\s+", " ").Trim();
                     var line = UiKit.Label(tpl, back.transform, "Text" + i, text, 80, y, 780, 112, 26, TextAlignmentOptions.Left);
                     UiKit.KeepInside(line.T, 14, 4);
                     var count = UiKit.Label(tpl, back.transform, "Count" + i, "", 600, y, 200, 60, 30, TextAlignmentOptions.Center);

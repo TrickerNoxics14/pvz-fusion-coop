@@ -16,6 +16,15 @@ namespace FusionMP.Level
         /// <summary>This save is the reward's: the joiner save block lets it through.</summary>
         public static bool Saving { get; private set; }
 
+        /// <summary>Test copies only: sets the tower counter and saves it through the game's own save (the joiner guard lets it through).</summary>
+        public static void TestSetTowerLevel(int level)
+        {
+            GameAPP.towerLevel = level;
+            Saving = true;
+            try { SaveInfo.Instance?.SavePlayerData(); }
+            finally { Saving = false; }
+        }
+
         /// <summary>Set when the last level was rewarded; the driver shows it once back in the lobby.</summary>
         public static bool Given { get; set; }
 
@@ -24,9 +33,10 @@ namespace FusionMP.Level
             var won = j.Won;
             if (won == null) return;
             j.Won = null;
-            if (GameCalls.BoardAlive()) FusionMP.Mirror.TrophyShow.Play();
+            if (GameCalls.BoardAlive()) FusionMP.Mirror.TrophyShow.Schedule(won.HostTick);
             try
             {
+                if (GameCalls.BoardAlive() && GameAPP.theBoardType == LevelType.TowerLevel) { TakeTower(); return; }
                 bool challenge = GameCalls.BoardAlive() && (GameAPP.theBoardType == LevelType.Challenge || GameAPP.theBoardType == LevelType.IZ);
                 challenge |= GameCalls.BoardAlive() && GameAPP.theBoardType == LevelType.Survival;
                 if (!GameCalls.BoardAlive() || (!challenge && GameAPP.theBoardType != LevelType.Advanture))
@@ -59,6 +69,22 @@ namespace FusionMP.Level
                 MpLog.I.Info(LogCat.LEVEL, $"reward: saved; now on level {GameAPP.advantureLevel}, money {GameAPP.theMoneyCount}, round {GameAPP.advantureZhouMu}");
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "reward: failed: " + ex); }
+        }
+
+        /// <summary>A tower defense win: the game's own rule (Reward.TowerAdvances) on this player's own tower counter, then the
+        /// game's own save. Nothing else changes for a tower win (measured: only towerLevel is written).</summary>
+        static void TakeTower()
+        {
+            int level = GameAPP.theBoardLevel, current = GameAPP.towerLevel;
+            if (!Reward.TowerAdvances(level, current)) { MpLog.I.Info(LogCat.LEVEL, $"reward: tower {level} is not the current tower level ({current}); nothing to save"); return; }
+            var save = SaveInfo.Instance;
+            if (save == null) { MpLog.I.Error(LogCat.ERROR, "reward: no save object; tower " + level + " not saved"); return; }
+            GameAPP.towerLevel = level + 1;
+            Saving = true;
+            try { save.SavePlayerData(); }
+            finally { Saving = false; }
+            Given = true;
+            MpLog.I.Info(LogCat.LEVEL, $"reward: tower {level} won; tower level now {GameAPP.towerLevel}");
         }
 
         /// <summary>A challenge win: the game's own mark (PrizeMgr.Clicked), the coins, the game's own save.</summary>

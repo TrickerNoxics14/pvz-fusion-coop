@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Copies = @('P1', 'P2', 'P3', 'P4'),
+    [string[]]$Copies = @('P1', 'P2', 'P3', 'P4', 'P5', 'P6'),
     [string]$Root = $(if ($env:FUSIONMP_TEST_ROOT) { $env:FUSIONMP_TEST_ROOT } else { 'C:\Games\PvZF_MP' })
 )
 $ErrorActionPreference = 'Stop'

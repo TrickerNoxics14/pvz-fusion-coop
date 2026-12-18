@@ -81,6 +81,8 @@ class Six(four.Four):
         b = sorted(p[:3] for p in self.plants("P2"))
         check(a == b, f"P1 and P2 have the same plants (P1 {a}, P2 {b})")
         self.soft("shot", lambda: self.shots("planted"))
+        if hasattr(self, "extra"):   # a scenario built on this one (six_effects) adds its steps here, all six still in
+            self.extra(friends)
 
         self.step(4)
         friends[-1].drop()
@@ -95,14 +97,14 @@ class Six(four.Four):
         self.assert_isolated(COPIES)
 
 
-def main(argv=None):
+def main(argv=None, cls=None, steps=None, prefix="six-", label="SIX"):
     os.environ.setdefault("FUSIONMP_NOPROBE", "1")
     ap = argparse.ArgumentParser()
     ap.add_argument("--min-free-gb", type=float)
     ap.add_argument("--allow-others", action="store_true")
     args = ap.parse_args(argv)
-    base.STEPS = {1: "launch", 2: "six players into level 2", 3: "everyone plants", 4: "one drops, continue", 5: "leave"}
-    out_dir = os.path.join(base.ROOT, "scenario-runs", "six-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    base.STEPS = steps or {1: "launch", 2: "six players into level 2", 3: "everyone plants", 4: "one drops, continue", 5: "leave"}
+    out_dir = os.path.join(base.ROOT, "scenario-runs", prefix + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if os.path.exists(base.DIRTY_FLAG):
@@ -119,7 +121,7 @@ def main(argv=None):
             if code != 0:
                 raise Failure("owner-save snapshot failed; nothing was launched")
             logs_before = mir.util.snapshot_logs(base.ROOT, COPIES)
-            test = Six(out_dir)
+            test = (cls or Six)(out_dir)
             test.six(args.min_free_gb, args.allow_others)
             finished = True
         except Exception as e:  # noqa: BLE001
@@ -131,7 +133,7 @@ def main(argv=None):
             for s in handlers:
                 signal.signal(s, signal.SIG_IGN)
             clean = base.cleanup(logs_before, out_dir)
-        say("SIX RUN PASSED" if finished and clean else "SIX RUN FAILED")
+        say(f"{label} RUN PASSED" if finished and clean else f"{label} RUN FAILED")
     return 0 if finished and clean else 1
 
 

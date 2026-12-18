@@ -42,7 +42,8 @@ namespace FusionMP.Level
                 string dir = SaveInfo.GetDataPath(), file = Path.Combine(dir, "playerData.json");
                 if (!SaveCheck.Parses(file)) return No("the save file does not read: " + file);
                 // Something this game could not save (a block during co-op) is only in memory: reloading would lose it.
-                if (GameHooks.UnsavedChanges) return No("something in this game is not saved yet; restart the game first");
+                // The friend's own settings and loadouts changed during the session: write those first (allow-listed keys only), so the reload keeps them.
+                if (!FriendSave.Flush("before catch-up")) return No("your settings could not be saved yet; try again after leaving the session");
                 // Memory exactly as the file: nothing a host's level left behind can ride along.
                 var inMemory = GameCalls.ReadProgress();
                 save.LoadPlayerData();

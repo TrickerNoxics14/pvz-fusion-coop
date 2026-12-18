@@ -22,12 +22,16 @@ COPIES = clg.COPIES
 say, check, until, Failure = base.say, base.check, base.until, base.Failure
 
 
+HOST_PICKS = {40, 41, 72, 73, 84, 85, 88, 113, 121, 130, 159, 170, 196}   # LevelEligibility.HostPicks (challenges)
+LEVEL_TYPE = [1]   # the game's level type: 1 challenge (default), 3 survival / Travel ...
+
+
 class Trial(clg.Challenges):
-    out_json = r"C:\Games\PvZF_MP\trial-levels.json"
+    out_json = os.path.join(os.environ.get("FUSIONMP_TEST_ROOT", r"C:\Games\PvZF_MP"), "trial-levels.json")
 
     def one(self, n):
         row = {"n": n}
-        self.call("P1", "enter-level", type=1, number=n, timeout_s=60)
+        self.call("P1", "enter-level", type=LEVEL_TYPE[0], number=n, timeout_s=60)
         started = lambda v: v.get("gameStatus") == "InGame" and (v.get("mirror") or {}).get("friendOn")
         end = time.time() + 35
         while time.time() < end:
@@ -44,6 +48,17 @@ class Trial(clg.Challenges):
                             pass
                 self.call("P2", "start")
                 time.sleep(1.5)
+                self.call("P1", "start")
+                break
+            if (LEVEL_TYPE[0] == 9 or LEVEL_TYPE[0] == 1 and n in HOST_PICKS) and p1.get("onCardScreen") and not p2.get("onCardScreen") and time.time() > end - 28:
+                # The Gods levels (LevelEligibility.HostPicks): the host picks alone, friends wait and join when the level starts.
+                row["picked"] = []
+                for t in (p1.get("library") or [1, 3])[:2]:   # the Gods levels offer a fixed list; other cards are refused
+                    try:
+                        self.call("P1", "pick", plant=t, extra=False)
+                        row["picked"].append(f"P1:{t}")
+                    except Exception:  # noqa: BLE001
+                        pass
                 self.call("P1", "start")
                 break
             if started(p2):
@@ -74,7 +89,12 @@ class Trial(clg.Challenges):
         if cards and row["status"] == ["InGame", "InGame"]:
             before = len(self.play("P1").get("plants") or [])
             k = next((q for q in cards if q["cd"] >= q["fullCd"]), cards[0])
-            for r, c in ((1, 3), (0, 4), (0, 6), (4, 6)):
+            # Free cells only (the host's plants are on the lawn already: a click on one is answered Occupied).
+            taken = {(q["row"], q["col"]) for q in self.play("P1").get("plants") or []}
+            # The game's own answer per cell (CreatePlant.CheckBox): level objects (graves, stones) also refuse a plant.
+            ok = lambda r, c: (r, c) not in taken and self.call("P1", "can-plant", type=0, row=r, col=c).get("ok", True)
+            free = [(r, c) for c in (8, 7, 6, 5) for r in range(5) if ok(r, c)][:6]
+            for r, c in free:
                 self.click("P2", k["x"], k["y"], wait=0.6)
                 self.click("P2", play.COL_X(c), play.ROW_Y(r), wait=1.0)
                 if len(self.play("P1").get("plants") or []) > before:
@@ -109,11 +129,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--real", action="store_true", help="as players get it: no forced co-op")
     ap.add_argument("--only", required=True)
+    ap.add_argument("--type", type=int, default=1, help="level type (1 challenge, 3 survival and Travel)")
     ap.add_argument("--allow-others", action="store_true")
     args = ap.parse_args(argv)
     if not args.real:
         os.environ["FUSIONMP_TRIAL"] = "1"
     todo = [int(x) for x in args.only.split(",") if x]
+    LEVEL_TYPE[0] = args.type
     out_dir = os.path.join(base.ROOT, "scenario-runs", "trial-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

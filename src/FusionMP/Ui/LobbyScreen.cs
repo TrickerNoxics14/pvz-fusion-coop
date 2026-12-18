@@ -396,7 +396,8 @@ namespace FusionMP.Ui
         {
             var h = Net.Host; var j = Net.Join;
             string? prompt = _confirm;
-            var line = LobbyLogic.StatusLine(_lastResult, h == null ? j?.StatusText : null, prompt);
+            bool ended = h == null && j != null && (j.State == JoinState.Lost || j.State == JoinState.Refused);   // host-lost / refusal text beats a stale level text
+            var line = LobbyLogic.StatusLine(_lastResult, h == null ? j?.StatusText : null, prompt, sessionEnded: ended);
             if (j != null && FusionMP.Mirror.LogicBlocks.Working) line += $"\nGetting your game ready: {FusionMP.Mirror.LogicBlocks.Percent}%";
             return line;
         }
@@ -475,6 +476,7 @@ namespace FusionMP.Ui
                 case "allFusions": Prefs.AllFusions = value == "1"; break;
                 case "friendsOwn": Prefs.FriendsOwnPlants = value == "1"; break;
                 case "cursorColour": Prefs.CursorColour = int.Parse(value); break;
+                case "legacyCursors": Prefs.LegacyCursors = value == "1"; break;
                 case "joinIp": F.JoinIp = value; break;
                 case "joinPort": F.JoinPort = value; break;
                 case "joinPassword": F.JoinPw = value; break;

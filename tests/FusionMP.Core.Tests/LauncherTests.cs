@@ -34,6 +34,17 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void Launcher_InstallNeedsThe42MarkerBeforeUnpacking()
+        {
+            using var t = new Temp();
+            string target = t.In("game");
+            Check.True(GameInstall.Install(t.Zip("Game Files/PlantsVsZombiesRH.exe", "Game Files/Big.dat"), target, null, "FusionMP-4.2.txt") == "That zip is not the 4.2 co-op game.", "refused");
+            Check.True(!Directory.Exists(target), "nothing written for a wrong zip");
+            Check.True(GameInstall.Install(t.Zip("Pack/Game Files/PlantsVsZombiesRH.exe", "Pack/Game Files/FusionMP-4.2.txt"), target, null, "FusionMP-4.2.txt") == null, "the 4.2 zip installs");
+            Check.True(GameInstall.Find(Path.Combine(target, "game files")) == target, "the folder name in any case");
+        }
+
+        [Test]
         public static void Launcher_RefusesBadInstalls()
         {
             using var t = new Temp();

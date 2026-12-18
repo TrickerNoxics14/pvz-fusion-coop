@@ -52,9 +52,11 @@ namespace FusionMP.Core.Tests
             public int TakeDrop(uint id) => -1;
             public bool Steer(int rows, int columns) => false;
             public bool Select(uint id) => false;
-            public Reason Wheel(uint id, int row, int col, int owner) => Reason.Unsupported;
+            public Reason WheelLoad(uint id, int owner) => Reason.Unsupported;
+            public Reason WheelUnload(int row, int col, int owner) => Reason.Unsupported;
             public Reason UseCard(int card, int type, int row, int col, int owner) => Reason.Unsupported;
             public Reason Upgrade(int card, int owner) => Reason.Unsupported;
+            public Reason UseSpecial(uint id, int kind, int owner) => Reason.Unsupported;
         }
 
         static readonly PacketBank NoPackets = PacketBank.Build(Array.Empty<Core.Level.Pick>(), Array.Empty<int>(), new HashSet<int>(), (_, _) => (0, 1f, 1));

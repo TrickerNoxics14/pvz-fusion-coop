@@ -152,7 +152,7 @@ namespace FusionMP.Core.Net
         /// <summary>Messages that repeat many times a second are Trace: kept in the 30 s ring for incident files, not written
         /// to the session log (they were 87% of it).</summary>
         public static LogLevel FrameLevel(MsgType type) => type is MsgType.StateBatch or MsgType.EntitySpawn or MsgType.EntityDespawn
-            or MsgType.BoardState or MsgType.VisualBatch or MsgType.Cursors or MsgType.PacketState or MsgType.BeltState
+            or MsgType.BoardState or MsgType.VisualBatch or MsgType.Cursors or MsgType.PacketState or MsgType.BeltState or MsgType.BeltPose or MsgType.FlushMark or MsgType.AnimBatch or MsgType.AnimFull
             or MsgType.DropState or MsgType.UpgradeState or MsgType.SyncCheck or MsgType.Ping or MsgType.Pong ? LogLevel.Trace : LogLevel.Debug;
 
         void WriteLoop()

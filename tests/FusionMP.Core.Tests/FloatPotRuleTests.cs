@@ -76,6 +76,16 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void FloatPotRule_Fusion_OnAFloatingPot_TheTileIsWater()
+        {
+            // Owner 2026-12-11: water plants planted in a Floating Pot on grass would not fuse ("This cannot be fused on land.":
+            // CreatePlant.MixFail asks GridSystem.GetBoxType for water). The pot is the water: for a fusion whose result fits in it.
+            Check.True(FloatPotRule.FusionSeesWater(tileHasFloatingPot: true, newFitsInPot: true), "a water plant fusing in the pot");
+            Check.True(!FloatPotRule.FusionSeesWater(tileHasFloatingPot: true, newFitsInPot: false), "a land result: the pot's own rule refuses it, the tile stays land");
+            Check.True(!FloatPotRule.FusionSeesWater(tileHasFloatingPot: false, newFitsInPot: true), "no Floating Pot: the game's own tile");
+        }
+
+        [Test]
         public static void FloatPotRule_PotItself_OnEmptyLandRoofOrWater()
         {
             Check.True(FloatPotRule.CanPlacePot(false, true, false), "grass or roof: where a Flower Pot fits");

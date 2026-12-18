@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\FusionMP.Core\Update\Updater.cs" LinkBase="Core" />
+    <Compile Include="..\FusionMP.Core\Launch\Downloader.cs" LinkBase="Core" />
     <Reference Include="MelonLoader"><HintPath>$(GameDir)\MelonLoader\net6\MelonLoader.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

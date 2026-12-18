@@ -39,6 +39,10 @@ namespace FloatingPot.Rules
             return false;
         }
 
+        /// <summary>Whether the game's fusion check should see this tile as water: the Floating Pot is the water a water plant needs
+        /// (MixFail refuses a water result off water: "This cannot be fused on land."; owner 2026-12-11).</summary>
+        public static bool FusionSeesWater(bool tileHasFloatingPot, bool newFitsInPot) => tileHasFloatingPot && newFitsInPot;
+
         /// <summary>Where the Floating Pot itself may go: an empty tile where a Flower Pot fits (grass, roof) or where a Lily Pad
         /// fits (pool). Using the game's own answers for those two keeps every other blocker (graves, craters, ...) as it is.</summary>
         public static bool CanPlacePot(bool tileHasPlants, bool flowerPotFits, bool lilyPadFits)

@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using FusionMP.Core.Launch;
 using FusionMP.Core.Update;
 using MelonLoader;
 using MelonLoader.Utils;
@@ -15,6 +17,7 @@ namespace FusionMP.Updater
     {
         const string Releases = "https://github.com/TrickerNoxics14/pvz-fusion-coop/releases/download/fusion-4.2/";
         const int MaxDownload = 32 * 1024 * 1024;
+        static readonly HttpClient Client = Downloader.MakeClient("FusionMP-Updater");
 
         public override void OnPreInitialization()
         {
@@ -23,12 +26,11 @@ namespace FusionMP.Updater
                 // Test copies point this at a local folder or server; whatever it serves must still carry the owner's signature.
                 string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
                 var result = Core.Update.Updater.Run(MelonEnvironment.ModsDirectory, PublicKey.Pem,
-                    name =>
-                    {
-                        using var c = new HttpClient { Timeout = TimeSpan.FromSeconds(name == Core.Update.Updater.Dll ? 90 : 8), MaxResponseContentBufferSize = MaxDownload };
-                        c.DefaultRequestHeaders.UserAgent.ParseAdd("FusionMP-Updater");
-                        return c.GetByteArrayAsync(from + name).GetAwaiter().GetResult();
-                    },
+                    // The game waits for this: the small signed list gets 8 s in all. The mod itself, once the player said
+                    // yes, gets 3 minutes (a 90 s cap failed on slow connections; the game waits, so not for ever),
+                    // and a cut connection is tried again.
+                    name => Task.Run(() => new Downloader(Client).ToBytes(from + name, MaxDownload,
+                        TimeSpan.FromSeconds(name == Core.Update.Updater.Dll ? 180 : 8))).GetAwaiter().GetResult(),
                     Ask, line => LoggerInstance.Msg(line));
                 LoggerInstance.Msg("update check: " + result);
             }

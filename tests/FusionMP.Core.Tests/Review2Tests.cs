@@ -65,7 +65,7 @@ namespace FusionMP.Core.Tests
             rig.Pump(() => Entry(rig, 1).Ready, "ready");
             Check.True(rig.Host.TryStart().Start, "started");
             rig.Pump(() => a.Level.Phase == JoinPhase.Started, "Ann started");
-            a.Leave();
+            rig.Joiners.Remove(a); a.Dispose();
             rig.Pump(() => rig.Host.WaitingFor.Count == 1, "waiting");
             var again = rig.Join("Ann");
             rig.Pump(() => again.Level.Enter != null, "again");

@@ -229,6 +229,44 @@ namespace FusionMP.Play
             return new Dictionary<string, object?> { ["plants"] = list, ["droppedCards"] = dropped, ["sun"] = Board.Instance != null ? Board.Instance.theSun : -1 };
         }
 
+        /// <summary>Bot "plant-point": a world point where a real click on this cell reaches a plant the way the game looks for
+        /// one (Mouse.GetPlantsOnMouse: Physics2D.RaycastAll at the pointer). The tile's box point can miss a plant's
+        /// collider (tools run 2026-12-09: the host's own shovel and glove picked nothing there), so the plant's own collider
+        /// centre, its body above its feet and its feet are tried in turn; "hit" says whether one of them is hit.</summary>
+        public static Dictionary<string, object?> PlantPoint(int row, int col)
+        {
+            var m = Mouse.Instance;
+            var cell = HostPlay.CellPlants(row, col);
+            var tried = new List<object?>();
+            foreach (var p in Enumerable.Reverse(cell))
+            {
+                if (p == null) continue;
+                var c = p.GetComponent<Collider2D>();
+                var pos = (Vector2)p.transform.position;
+                var points = new List<Vector2>();
+                if (c != null) points.Add(c.bounds.center);
+                points.Add(pos + new Vector2(0f, 0.4f));
+                points.Add(pos);
+                foreach (var at in points)
+                {
+                    bool hit = false;
+                    var hits = Physics2D.RaycastAll(at, Vector2.zero);
+                    if (hits != null)
+                        for (int i = 0; i < hits.Length && !hit; i++)
+                        {
+                            var hc = hits[i].collider;
+                            var hp = hc != null ? hc.GetComponent<Plant>() : null;
+                            hit = hp != null && hp.Pointer == p.Pointer;
+                        }
+                    tried.Add($"{p.thePlantType}@({at.x:0.00},{at.y:0.00})={(hit ? "hit" : "miss")}");
+                    if (hit)
+                        return new Dictionary<string, object?> { ["x"] = at.x, ["y"] = at.y, ["hit"] = true, ["type"] = (int)p.thePlantType, ["tried"] = tried };
+                }
+            }
+            float bx = m != null ? m.GetBoxXFromColumn(col) : 0f, by = m != null ? m.GetBoxYFromRow(row) : 0f;
+            return new Dictionary<string, object?> { ["x"] = bx, ["y"] = by, ["hit"] = false, ["plants"] = cell.Count, ["tried"] = tried };
+        }
+
         /// <summary>Host only, test copies: turns the column rule (one planting fills the whole column) on or off on this
         /// level, to test the friend's column copies on a lawn of choice (2026-12-08).</summary>
         public static Dictionary<string, object?> Column(bool on)
@@ -360,17 +398,19 @@ namespace FusionMP.Play
             if (!a || !b) throw new InvalidOperationException("Input hooks failed; see the PATCH log");
         }
 
-        /// <summary>The mouse reports this world point (as a screen position) for a while; a left press happens next frame.</summary>
-        public static Dictionary<string, object?> Click(float wx, float wy)
+        /// <summary>The mouse reports this world point (as a screen position) for a while; a press of this button (0 left,
+        /// 1 right) happens a frame or two later.</summary>
+        public static Dictionary<string, object?> Click(float wx, float wy, int button = 0)
         {
             EnsureInputHooks();
+            _pressButton = button;
             var cam = Camera.main ?? throw new InvalidOperationException("no camera");
             var sp = cam.WorldToScreenPoint(new Vector3(wx, wy, 0));
             _fakePos = new Vector3(sp.x, sp.y, 0);
             _pressFrame = Time.frameCount + 2;            // give the mouse a frame or two at the spot (ghost, raycasts)
             _holdUntilFrame = Time.frameCount + 30;       // keep the position a little after the press
-            MpLog.I.Info(LogCat.STATE, $"play probe: injected click at world ({wx:0.00},{wy:0.00}) screen ({sp.x:0},{sp.y:0}) for frame {_pressFrame}");
-            return new Dictionary<string, object?> { ["screenX"] = sp.x, ["screenY"] = sp.y, ["pressFrame"] = _pressFrame };
+            MpLog.I.Info(LogCat.STATE, $"play probe: injected {(button == 0 ? "left" : "button " + button)} click at world ({wx:0.00},{wy:0.00}) screen ({sp.x:0},{sp.y:0}) for frame {_pressFrame}");
+            return new Dictionary<string, object?> { ["screenX"] = sp.x, ["screenY"] = sp.y, ["pressFrame"] = _pressFrame, ["button"] = button };
         }
 
         /// <summary>Only moves the reported mouse (hover), no press.</summary>
@@ -402,17 +442,67 @@ namespace FusionMP.Play
             __result = _fakePos.Value;
         }
 
-        static void ButtonDownPost(int button, ref bool __result) { NoteCaller("Input.GetMouseButtonDown"); if (button == 0 && Time.frameCount == _pressFrame) __result = true; }
+        static void ButtonDownPost(int button, ref bool __result) { NoteCaller("Input.GetMouseButtonDown"); if (button == _pressButton && Time.frameCount == _pressFrame) __result = true; }
+
+        // ---------------------------------------------------------------- injected key presses
+
+        static int _pressButton;
+        static KeyCode _fakeKey = KeyCode.None;
+        static int _keyFrame = -1;
+        static bool _keyHooked;
+
+        /// <summary>Test copies (bot "fake-key"): Input.GetKeyDown(key) answers true for every caller during exactly one
+        /// frame, the next one, so the game's own key handlers (InGameTool.OnUpdate of each tool, SlowTrigger.Update, ...)
+        /// see a real press. 4.2's code only has the KeyCode overload (ISIL: GetKeyDown(KeyCode) at native 0x182982870,
+        /// shared with GetKeyDownInt; no GetKeyDown(string) is compiled in), so that is the one hooked. Hooked on first use.</summary>
+        public static Dictionary<string, object?> Key(KeyCode key)
+        {
+            if (!_keyHooked)
+            {
+                if (_harmony == null) throw new InvalidOperationException("play probe not applied (not a test copy)");
+                MainThread.Assert("PlayProbe.Key");
+                var target = AccessTools.Method(typeof(Input), "GetKeyDown", new[] { typeof(KeyCode) });
+                var post = new HarmonyMethod(typeof(PlayProbe).GetMethod(nameof(KeyDownPost), BindingFlags.Static | BindingFlags.NonPublic));
+                // Not exclusive: the method sharing its native code is GetKeyDownInt(KeyCode), the same question with the same
+                // argument (GetKeyDown just calls it), so the hook sees the right key either way. Test copies only.
+                if (!Patches.TryPatch(_harmony, target, "Input.GetKeyDown(KeyCode) (play probe)", null, post))
+                    throw new InvalidOperationException("Input.GetKeyDown hook failed; see the PATCH log");
+                _keyHooked = true;
+                MpLog.I.Info(LogCat.PATCH, $"play probe: hooked Input.GetKeyDown(KeyCode) at frame {Time.frameCount}");
+            }
+            if (_keyFrame >= Time.frameCount && _fakeKey != key)   // one pending key at a time: a second one would replace it
+                throw new InvalidOperationException($"fake-key: {_fakeKey} is still pending for frame {_keyFrame}; send {key} after it");
+            _fakeKey = key;
+            _keyFrame = Time.frameCount + 1;
+            MpLog.I.Info(LogCat.STATE, $"play probe: injected key {key} ({(int)key}) for frame {_keyFrame}");
+            return new Dictionary<string, object?> { ["key"] = key.ToString(), ["code"] = (int)key, ["pressFrame"] = _keyFrame };
+        }
+
+        static void KeyDownPost(KeyCode key, ref bool __result)
+        {
+            if (_keyFrame < 0 || key != _fakeKey) return;
+            int f = Time.frameCount;
+            if (f == _keyFrame) __result = true;
+            else if (f > _keyFrame) { _keyFrame = -1; _fakeKey = KeyCode.None; }
+        }
 
         // ---------------------------------------------------------------- conveyor belt (test copies)
 
         /// <summary>Conveyor design probe (2026-12-03): the belt's cards and settings; "make" produces a card now, through
         /// the game's own NewCardUpdate, optionally changing its plant (can a friend's game be handed a card?).</summary>
-        public static Dictionary<string, object?> Belt(bool make, int type)
+        public static Dictionary<string, object?> Belt(bool make, int type, bool special = false)
         {
             var cm = ConveyManager.Instance;
             var d = new Dictionary<string, object?> { ["has"] = cm != null };
             if (cm == null) return d;
+            if (special)
+            {
+                // A special card now, through the game's own ConveyManager.ElementCardEffect (it picks the kind at random); host copies only.
+                if (Net.Join != null) throw new InvalidOperationException("belt special is a host probe");
+                int before = cm.cardsOnBelt.Count;
+                cm.ElementCardEffect();
+                d["madeSpecial"] = cm.cardsOnBelt.Count - before;
+            }
             if (make)
             {
                 int n = cm.cardsOnBelt.Count;
@@ -430,9 +520,12 @@ namespace FusionMP.Play
             {
                 var c = cm.cardsOnBelt[i];
                 if (c == null) { list.Add(null); continue; }
-                list.Add(new Dictionary<string, object?> { ["type"] = (int)c.theSeedType, ["plantType"] = (int)c.thePlantType, ["cost"] = c.theSeedCost, ["id"] = Net.Join != null ? FriendBelt.IdOf(c.Pointer) : HostBelt.IdOf(c.Pointer), ["bg"] = (int)c.cardBgType,
+                var sp = c.TryCast<SpecialCard>();   // a special card (Element levels): its FunctionCardType is the kind; no plant
+                list.Add(new Dictionary<string, object?> { ["special"] = sp != null, ["kind"] = sp != null ? (int)sp.theCardType : 0, ["kindName"] = sp != null ? sp.theCardType.ToString() : "", ["type"] = (int)c.theSeedType, ["plantType"] = (int)c.thePlantType, ["cost"] = c.theSeedCost, ["id"] = Net.Join != null ? FriendBelt.IdOf(c.Pointer) : HostBelt.IdOf(c.Pointer), ["bg"] = (int)c.cardBgType,
                     ["name"] = c.gameObject.name, ["fullCd"] = c.fullCD, ["maxUses"] = c.maxUsedTimes,
-                    ["x"] = Math.Round(c.transform.position.x, 3), ["y"] = Math.Round(c.transform.position.y, 3) });
+                    ["x"] = Math.Round(c.transform.position.x, 3), ["y"] = Math.Round(c.transform.position.y, 3),
+                    ["held"] = c.isPickUp, ["mine"] = Mouse.Instance != null && Mouse.Instance.theCardOnMouse != null && Mouse.Instance.theCardOnMouse.Pointer == c.Pointer,
+                    ["scale"] = Math.Round(c.transform.localScale.x, 3) });
             }
             d["cards"] = list;
             if (HostBelt.Deal is { } deal)

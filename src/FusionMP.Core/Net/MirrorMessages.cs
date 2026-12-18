@@ -30,13 +30,16 @@ namespace FusionMP.Core.Net
 
         public static EntityKind Kind(byte b)
         {
-            if (b < 1 || b > 7) throw new FrameException("bad entity kind " + b);
+            if (b < 1 || b > 8) throw new FrameException("bad entity kind " + b);
             return (EntityKind)b;
         }
 
         // Positions and speeds travel as 1/100 units in an i16 (+-327.67), clamped rather than wrapped.
         public static short Hundredths(float v) => (short)Math.Clamp(Math.Round(v * 100f), short.MinValue, short.MaxValue);
         public static float FromHundredths(short v) => v / 100f;
+        // Animation speeds travel as 1/1000 in an i16 (+-32.767), clamped rather than wrapped.
+        public static short Thousandths(float v) => (short)Math.Clamp(Math.Round(v * 1000f), short.MinValue, short.MaxValue);
+        public static float FromThousandths(short v) => v / 1000f;
         public static ushort Unit(float v) => (ushort)Math.Clamp(Math.Round(v * 65535f), 0, 65535);
     }
 
@@ -44,6 +47,8 @@ namespace FusionMP.Core.Net
     public sealed record EntitySpawn(uint LevelSeq, uint Id, EntityKind Kind, int EntityType, short Row, short Col, float X, float Y, uint Parent, ushort Flags, byte Owner = 0) : IMessage
     {
         public MsgType Type => MsgType.EntitySpawn;
+        /// <summary>A bullet's flags bit apart from its move way: a still copy (the magnet nut's), with no launch speed.</summary>
+        public const ushort HeldBullet = 0x8000;
         public void Write(BinaryWriter w) { w.Write(LevelSeq); WriteBody(w); }
 
         internal void WriteBody(BinaryWriter w)
@@ -163,8 +168,11 @@ namespace FusionMP.Core.Net
         public const ushort ProgressShown = 1;
         /// <summary>InGameUI.LevelName2 / LevelName3 / progress2: Board.NewZombieUpdate switches them at the first wave.</summary>
         public const ushort LevelName2Shown = 2, LevelName3Shown = 4, Progress2Shown = 8;
-        /// <summary>The host has the game paused from its own menu.</summary>
+        /// <summary>The host's game is paused: its status is Pause, OpenOptions or Almanac. Also set by screens the game opens
+        /// by itself (Blessings and Curses, votes, scratch cards); the friend shows the "X paused the game." strip for it.</summary>
         public const ushort HostPaused = 16;
+        /// <summary>The host's own pause menu, or a screen opened from it, is up: the friend opens the game's pause menu too.</summary>
+        public const ushort HostPauseMenu = 32;
     }
 
     /// <param name="Enemies">The host's Board.enermyCount: the zombie counter the HUD shows in the final wave.</param>
@@ -186,11 +194,14 @@ namespace FusionMP.Core.Net
         /// <summary>Travel Survival: the host's points.</summary>
         public int Points { get; init; }
 
+        /// <summary>Who paused the game (protocol 23): a player id; <see cref="Play.SharedPause.None"/> when nobody (or the game paused itself).</summary>
+        public byte PausedBy { get; init; } = Play.SharedPause.None;
+
         public MsgType Type => MsgType.BoardState;
         public void Write(BinaryWriter w) { w.Write(LevelSeq); WriteBody(w); }
-        internal void WriteBody(BinaryWriter w) { w.Write(HostTick); w.Write(Sun); w.Write(Wave); w.Write(MaxWave); w.Write(Progress); w.Write(Flags); w.Write(TimeScale); w.Write(Enemies); w.Write(HugeWaves); w.Write(FinalWaves); w.Write(Brains); w.Write(Moves); w.Write(FogX); w.Write(Points); }
+        internal void WriteBody(BinaryWriter w) { w.Write(HostTick); w.Write(Sun); w.Write(Wave); w.Write(MaxWave); w.Write(Progress); w.Write(Flags); w.Write(TimeScale); w.Write(Enemies); w.Write(HugeWaves); w.Write(FinalWaves); w.Write(Brains); w.Write(Moves); w.Write(FogX); w.Write(Points); w.Write(PausedBy); }
         internal static BoardState ReadBody(BinaryReader r, uint seq)
-            => new BoardState(seq, r.ReadUInt32(), r.ReadInt32(), r.ReadInt16(), r.ReadInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadInt32(), r.ReadUInt16(), r.ReadUInt16()) { Brains = r.ReadByte(), Moves = r.ReadByte(), FogX = r.ReadInt16(), Points = r.ReadInt32() };
+            => new BoardState(seq, r.ReadUInt32(), r.ReadInt32(), r.ReadInt16(), r.ReadInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadUInt16(), r.ReadInt32(), r.ReadUInt16(), r.ReadUInt16()) { Brains = r.ReadByte(), Moves = r.ReadByte(), FogX = r.ReadInt16(), Points = r.ReadInt32(), PausedBy = r.ReadByte() };
         public static BoardState Read(BinaryReader r) => ReadBody(r, r.ReadUInt32());
     }
 

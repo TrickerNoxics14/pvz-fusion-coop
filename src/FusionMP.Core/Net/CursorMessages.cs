@@ -5,8 +5,9 @@ namespace FusionMP.Core.Net
 {
     public enum CursorItem : byte { None = 0, Plant = 1, Shovel = 2, Glove = 3, Hammer = 4, Zombie = 5 }
 
-    /// <summary>One player's pointer in world units, and what it holds (Type: the plant or zombie type).</summary>
-    public sealed record CursorPos(byte Player, float X, float Y, CursorItem Item, int Type, byte Colour = 0);
+    /// <summary>One player's pointer in world units, and what it holds (Type: the plant or zombie type; Card: the belt card's
+    /// number when it came off a conveyor belt, else 0: the others then see that card as held).</summary>
+    public sealed record CursorPos(byte Player, float X, float Y, CursorItem Item, int Type, byte Colour = 0, uint Card = 0);
 
     /// <summary>Friend to host: its own pointer. Host to friend: everyone else's.</summary>
     public sealed record Cursors(uint LevelSeq, CursorPos[] All) : IMessage
@@ -20,7 +21,7 @@ namespace FusionMP.Core.Net
         {
             w.Write(LevelSeq);
             MWire.WCount(w, All.Length, Max, "cursors");
-            foreach (var c in All) { w.Write(c.Player); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Item); w.Write(c.Type); w.Write(c.Colour); }
+            foreach (var c in All) { w.Write(c.Player); w.Write(c.X); w.Write(c.Y); w.Write((byte)c.Item); w.Write(c.Type); w.Write(c.Colour); w.Write(c.Card); }
         }
 
         public static Cursors Read(BinaryReader r)
@@ -36,7 +37,7 @@ namespace FusionMP.Core.Net
                 int type = r.ReadInt32();
                 byte colour = r.ReadByte();
                 if (colour >= Session.CursorColors.Count) throw new FrameException("bad cursor colour " + colour);
-                all[i] = new CursorPos(who, x, y, (CursorItem)item, type, colour);
+                all[i] = new CursorPos(who, x, y, (CursorItem)item, type, colour, r.ReadUInt32());
             }
             return new Cursors(seq, all);
         }

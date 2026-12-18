@@ -17,7 +17,8 @@ namespace FusionMP.Core.Play
 
         public ActionRequest? Plant(uint seq, int type, bool extra, int row, int col, long nowMs, uint card = 0)
         {
-            if (_open.Values.Any(e => e.Q.Kind == ActionKind.Plant && e.Q.PlantType == type && e.Q.Extra == extra)) return null;
+            // A belt or dropped card is its own object (one request per card); a packet bank has one packet per plant (one per type).
+            if (_open.Values.Any(e => e.Q.Kind == ActionKind.Plant && (card != 0 ? e.Q.EntityId == card : e.Q.PlantType == type && e.Q.Extra == extra))) return null;
             return Open(new ActionRequest(seq, 0, ActionKind.Plant, type, extra, (short)row, (short)col, card), nowMs);
         }
 
@@ -78,18 +79,37 @@ namespace FusionMP.Core.Play
             return Open(new ActionRequest(seq, 0, ActionKind.Card, type, false, (short)row, (short)col, (uint)card), nowMs);
         }
 
-        /// <summary>4.2's wheelbarrow: take this plant to a cell.</summary>
-        public ActionRequest? Wheel(uint seq, uint id, int row, int col, long nowMs)
-        {
-            foreach (var q in Open()) if (q.Kind == ActionKind.Wheel && q.EntityId == id) return null;
-            return Open(new ActionRequest(seq, 0, ActionKind.Wheel, 0, false, (short)row, (short)col, id), nowMs);
-        }
+        /// <summary>4.2's wheelbarrow, first use: lift this plant (on cell row, col) into the barrow. One wheelbarrow request
+        /// open at a time (a player has one barrow).</summary>
+        public ActionRequest? WheelLoad(uint seq, uint id, int row, int col, long nowMs)
+            => WheelOpen ? null : Open(new ActionRequest(seq, 0, ActionKind.WheelLoad, 0, false, (short)row, (short)col, id), nowMs);
+
+        /// <summary>4.2's wheelbarrow, second use: set the carried plant down on this cell.</summary>
+        public ActionRequest? WheelUnload(uint seq, int row, int col, long nowMs)
+            => WheelOpen ? null : Open(new ActionRequest(seq, 0, ActionKind.WheelUnload, 0, false, (short)row, (short)col, 0), nowMs);
+
+        /// <summary>A wheelbarrow request (a lift or a set-down) waits for the host's answer.</summary>
+        public bool WheelOpen => _open.Values.Any(e => e.Q.Kind is ActionKind.WheelLoad or ActionKind.WheelUnload);
 
         /// <summary>The Gods levels: press the upgrade card at this place in the bank.</summary>
         public ActionRequest? Upgrade(uint seq, int card, long nowMs)
         {
             foreach (var q in Open()) if (q.Kind == ActionKind.Upgrade && q.Col == card) return null;
             return Open(new ActionRequest(seq, 0, ActionKind.Upgrade, 0, false, 0, (short)card, 0), nowMs);
+        }
+
+        /// <summary>A conveyor level's special card: ask the host to click it (belt number, FunctionCardType). One open per card.</summary>
+        public ActionRequest? Special(uint seq, uint id, int kind, long nowMs)
+        {
+            if (_open.Values.Any(e => e.Q.Kind == ActionKind.Special && e.Q.EntityId == id)) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.Special, kind, false, 0, 0, id), nowMs);
+        }
+
+        /// <summary>Tower defense: an upgrade button on a tower (1 = the first step, 2 and 3 = the two branches); one open per tower.</summary>
+        public ActionRequest? TowerUpgrade(uint seq, uint id, int choice, long nowMs)
+        {
+            if (_open.Values.Any(e => e.Q.Kind == ActionKind.TowerUpgrade && e.Q.EntityId == id)) return null;
+            return Open(new ActionRequest(seq, 0, ActionKind.TowerUpgrade, 0, false, -1, (short)choice, id), nowMs);
         }
 
         ActionRequest? OnObject(uint seq, ActionKind k, uint id, long nowMs)

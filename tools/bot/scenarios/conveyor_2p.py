@@ -21,6 +21,7 @@ import play_2p as play  # noqa: E402
 mir, lvl, base = play.mir, play.lvl, play.base
 COPIES = play.COPIES
 say, check, until, Failure = base.say, base.check, base.until, base.Failure
+INSTANT = {2, 16}   # Cherry Bomb, Jalapeno: used up the moment they land
 base.STEPS = {1: "launch", 2: "conveyor level together", 3: "one shared belt", 4: "friend plants", 5: "a full belt",
               6: "leave and rejoin", 7: "continue without", 8: "leave"}
 
@@ -35,7 +36,7 @@ class Conveyor(play.Play):
         return {k: [tuple(x) for x in v] for k, v in (self.call("P1", "belt").get("deal") or {}).items()}
 
     def belt(self, c):
-        return [(x["id"], x["plantType"]) for x in self.call(c, "belt").get("cards") or [] if x]
+        return [(x["id"], x["plantType"]) for x in self.call(c, "belt").get("cards") or [] if x and not x.get("special")]   # special cards (Element levels) are no plant cards and no part of the deal
 
     def friend(self, d=None):
         """P2's entry in the deal (its number changes when it rejoins)."""
@@ -50,6 +51,15 @@ class Conveyor(play.Play):
             ok = sorted(h) == sorted(f) == sorted(pool) and (theirs is None or sorted(theirs) == sorted(pool))
             return (None if ok else f"P1 {h}; P2 {f}; pool {pool}; friend's view {theirs}", h)
         v, _ = until(f"{label}: both belts show the same shared cards", 10, probe)
+        # A belt card carries the game's DroppedCard part: it must never come back as a lawn drop on a friend (2026-12-09:
+        # the friend drew a second, unmasked copy of every belt card on top of its belt, with a "1" on each).
+        # A real card on the lawn (a Defence card drops one) is the host's and is mirrored: both lawns list the same cards.
+        def loose(c):
+            return sorted(d["plantType"] for d in self.call(c, "lawn").get("drops") or [] if d.get("parent") != "Content")
+        def same_lawn():
+            h, f = loose("P1"), loose("P2")
+            return (None if h == f else f"host {h}, friend {f}", (h, f))
+        (h, f), _ = until(f"{label}: no copy of a belt card lying outside the belt (lawn cards: host {loose('P1')})", 5, same_lawn)
         return v
 
     def plant_friend_card(self, cols=(1, 2, 3, 4, 0)):
@@ -81,6 +91,10 @@ class Conveyor(play.Play):
                 self.used_spots.add((x, y))
                 say(f"      P2 planted card {card['id']} (plant {card['plantType']}) at {(x, y)}")
                 time.sleep(0.6)
+                if card["plantType"] in INSTANT:   # it goes off at once: no plant stays to look for; the card left both belts
+                    for c in COPIES:
+                        until(f"card {card['id']} left {c}'s belt", 6, lambda c=c: (None if self.card_on(c, card["id"]) is None else "still there", None))
+                    return card["id"], card["plantType"]
                 host = self.call("P1", "play").get("plants") or []
                 mine = [p for p in host if p.get("owner") == self.friend_id()]
                 check(any(p["id"] not in ids0 for p in mine), f"P1 has P2's plant ({[(p['type'], p['row'], p['col']) for p in mine]})")
@@ -88,6 +102,49 @@ class Conveyor(play.Play):
                 until("same plant on P2", 6, lambda: (None if any(p["type"] == card["plantType"] for p in self.play("P2").get("plants") or []) else "not yet", None))
                 return card["id"], card["plantType"]
         raise Failure(f"P2 could not plant card {card} anywhere (replies {self.play('P2').get('replies')})")
+
+    def card_on(self, c, cid):
+        return next((k for k in self.call(c, "belt").get("cards") or [] if k and k["id"] == cid), None)
+
+    def holding(self, holder, other, index):
+        """holder picks the belt card at index (a full belt, cards at rest); other sees it held and cannot pick it;
+        holder puts it down (right click) and other sees it free again."""
+        cards = [k for k in self.call(holder, "belt").get("cards") or [] if k]
+        card = cards[index]
+        self.click(holder, card["x"], card["y"], wait=0.4)
+        until(f"{holder} holds card {card['id']}", 3, lambda: (None if (self.card_on(holder, card["id"]) or {}).get("mine") else "not held", None))
+        until(f"{other} shows {holder}'s card {card['id']} as held", 3, lambda: (None if (self.card_on(other, card["id"]) or {}).get("held") else str(self.card_on(other, card["id"])), None))
+        time.sleep(2.6)   # past the cursor life (2 s): the injected pointer has left the window by now, the hold must stay
+        check((self.card_on(other, card["id"]) or {}).get("held"), f"{other} still shows card {card['id']} held after 2.6 s")
+        if holder == "P2":
+            # The host plants the first card: the belt closes the gap, and the card P2 holds moves along on both screens.
+            first = [k for k in self.call("P1", "belt").get("cards") or [] if k][0]
+            x0 = self.card_on("P2", card["id"])["x"]
+            for x, y in [(play.COL_X(c), yy) for c in (6, 7, 5) for yy in (1.2, -0.2, -1.6)]:
+                if (x, y) in self.used_spots:
+                    continue
+                self.click("P1", first["x"], first["y"], wait=0.4)
+                self.click("P1", x, y, wait=0.6)
+                if self.card_on("P1", first["id"]) is None:
+                    self.used_spots.add((x, y))
+                    break
+                self.call("P1", "fake-click", x=0.0, y=-4.6, button=1)
+                time.sleep(0.4)
+            check(self.card_on("P1", first["id"]) is None, f"P1 planted its first card {first['id']}")
+            time.sleep(2.0)
+            h, g = self.card_on("P1", card["id"]), self.card_on("P2", card["id"])
+            check(abs(h["x"] - g["x"]) < 0.05 and g["x"] < x0 - 0.3, f"P2's held card {card['id']} moved with the belt (from {x0} to host {h['x']}, guest {g['x']})")
+            check(g.get("mine"), f"P2 still holds card {card['id']}")
+            card = g
+        o = self.card_on(other, card["id"])
+        self.click(other, o["x"], o["y"], wait=0.6)
+        now = self.card_on(other, card["id"]) or {}
+        check(not now.get("mine"), f"{other} cannot pick up the card {holder} holds ({now})")
+        self.call(holder, "fake-click", x=0.0, y=-4.6, button=1)   # right click: put it back
+        time.sleep(0.4)
+        until(f"{holder} put card {card['id']} down", 3, lambda: (None if not (self.card_on(holder, card["id"]) or {}).get("mine") else "still held", None))
+        until(f"{other} shows card {card['id']} free again", 0.8, lambda: (None if not (self.card_on(other, card["id"]) or {}).get("held") else "still held", None))
+        self.belts_match(f"after {holder}'s hold")
 
     def friend_id(self):
         return int(next(k for k in self.deal() if k != "0"))
@@ -142,11 +199,15 @@ class Conveyor(play.Play):
         full = self.belts_match("full")
         say(f"      full belt: {len(full)} cards")
         self.soft("shot", lambda: self.shots("full"))
+        self.holding("P2", "P1", 2)   # a friend holds a card: the host sees it held and cannot take it
+        self.holding("P1", "P2", 4)   # the host holds a card: the friend sees it held and cannot take it
 
         self.step(6)
         before = sorted(self.belt("P1"))
-        self.call("P2", "leave")
-        until("P1 waits and pauses", 15, lambda: (lambda w: (None if w["for"] == ["Bob"] and w["timeScale"] == 0 else str(w), w))(self.waiting()))
+        # The connection dies with no goodbye (a crash or a lost line): the host waits for the friend. A friend who presses Leave
+        # on purpose no longer holds the host (co-op menus goal 11), so the drop is made with drop-link.
+        self.call("P2", "drop-link")
+        until("P1 waits and pauses", 40, lambda: (lambda w: (None if w["for"] == ["Bob"] and w["timeScale"] == 0 else str(w), w))(self.waiting()))
         time.sleep(3.0)
         check(sorted(self.belt("P1")) == before, "the belt waits for Bob unchanged")
         self.join("P2")
@@ -159,8 +220,8 @@ class Conveyor(play.Play):
 
         self.step(7)
         kept = [i for i, _ in self.belt("P1")]
-        self.call("P2", "leave")
-        until("P1 waits again", 15, lambda: (None if self.waiting()["for"] else "not waiting", None))
+        self.call("P2", "drop-link")   # a lost connection (a deliberate Leave no longer holds the host)
+        until("P1 waits again", 40, lambda: (None if self.waiting()["for"] else "not waiting", None))
         self.call("P1", "continue-without")
         until("P1 runs again", 10, lambda: (lambda w: (None if not w["for"] and w["timeScale"] > 0 else str(w), w))(self.waiting()))
 

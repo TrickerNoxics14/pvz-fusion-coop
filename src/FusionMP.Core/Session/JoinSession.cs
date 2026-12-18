@@ -85,6 +85,11 @@ namespace FusionMP.Core.Session
             if (State == JoinState.InLobby) _client.Conn?.Send(c, 0);
         }
 
+        public void SendPause(PauseOp op)
+        {
+            if (State == JoinState.InLobby) _client.Conn?.Send(new PauseRequest(Level.Seq, op), 0);
+        }
+
         /// <summary>The host's scratch card; null when none is open.</summary>
         public ScratchState? Scratch { get; private set; }
         /// <summary>Scratch strokes not yet drawn (main thread).</summary>
@@ -125,8 +130,12 @@ namespace FusionMP.Core.Session
 
         /// <summary>This friend's conveyor belt from the host, running level only.</summary>
         public Queue<BeltState> Belt { get; } = new Queue<BeltState>();
+        /// <summary>The host's exact belt poses (card positions, order, holders), running level only.</summary>
+        public Queue<BeltPose> BeltPoses { get; } = new Queue<BeltPose>();
         public Queue<DropState> Drops { get; } = new Queue<DropState>();
         public Queue<UpgradeState> Upgrades { get; } = new Queue<UpgradeState>();
+        /// <summary>This friend's own tool recharges from the host, running level only.</summary>
+        public Queue<ToolState> Tools { get; } = new Queue<ToolState>();
 
         /// <summary>Sends a plant, shovel or collect request; only inside a started level (false otherwise, nothing sent).</summary>
         public bool Request(ActionRequest q)
@@ -146,6 +155,25 @@ namespace FusionMP.Core.Session
 
         /// <summary>The level this friend is in was won (null until then); the driver clears it once rewarded.</summary>
         public LevelWon? Won { get; set; }
+
+        /// <summary>The host's moment for letting the held opening pan go (this level only); null until it comes.</summary>
+        public PanAt? Pan { get; set; }
+
+        /// <summary>A repeat of the same LevelEnter (the host's replay) keeps the PanAt already received; a new level drops it.</summary>
+        public static PanAt? PanAfterEnter(PanAt? pan, uint enterSeq) => pan != null && pan.LevelSeq == enterSeq ? pan : null;
+
+        /// <summary>The host's moment for the camera's first move (this level only); null until it comes.</summary>
+        public PanMove? Move { get; set; }
+
+        public static PanMove? MoveAfterEnter(PanMove? move, uint enterSeq) => move != null && move.LevelSeq == enterSeq ? move : null;
+
+        /// <summary>This copy's level is built and its time is held: the host waits for this before it sets the moment.</summary>
+        public void SendPanReady()
+        {
+            if (State != JoinState.InLobby || Level.Enter == null) return;
+            _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {Level.Seq}: opening pan held, ready");
+            _client.Conn?.Send(new PanReady(Level.Seq), 0);
+        }
 
         /// <summary>Gift-box plants from the host not yet put in this friend's garden.</summary>
         public Queue<GardenGift> Gifts { get; } = new Queue<GardenGift>();
@@ -306,7 +334,12 @@ namespace FusionMP.Core.Session
         {
             IMessage m;
             try { m = MessageCodec.Decode(f); }
-            catch (FrameException ex) { Lose("protocol violation from host: " + ex.Message, "protocol"); return; }
+            catch (FrameException ex)
+            {
+                // A belt pose is cosmetic and sent every 50 ms: one bad one is dropped, it never ends the session.
+                if (f.Type == MsgType.BeltPose) { _log.Write(LogCat.NET, LogLevel.Warn, "bad belt pose from host dropped: " + ex.Message); return; }
+                Lose("protocol violation from host: " + ex.Message, "protocol"); return;
+            }
             switch (m)
             {
                 case Welcome w:
@@ -352,13 +385,13 @@ namespace FusionMP.Core.Session
                     break;
                 case LevelEnter le when State == JoinState.InLobby:
                     Ballot = null; NoScratch();
-                    Level.OnEnter(le);
+                    Pan = PanAfterEnter(Pan, le.LevelSeq); Move = MoveAfterEnter(Move, le.LevelSeq); Level.OnEnter(le);
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {le.LevelSeq}: host entered type={le.LevelType} number={le.LevelNumber} seed={le.Seed} shares="
                         + string.Join(",", Array.ConvertAll(le.Shares, s => s.Id + ":" + s.Share)));
                     break;
                 case LevelSolo ls when State == JoinState.InLobby:
                     Ballot = null; NoScratch();
-                    Level.OnSolo(ls);
+                    Level.OnSolo(ls); Pan = null; Move = null;
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {ls.LevelSeq}: host plays alone ({ls.Why})");
                     break;
                 case PickState ps when State == JoinState.InLobby:
@@ -375,6 +408,10 @@ namespace FusionMP.Core.Session
                 case SyncCheck mc when State == JoinState.InLobby: MirrorIn(mc, mc.LevelSeq); break;
                 case Snapshot mss when State == JoinState.InLobby: MirrorIn(mss, mss.LevelSeq); break;
                 case VisualBatch mvb when State == JoinState.InLobby: MirrorIn(mvb, mvb.LevelSeq); break;
+                case FlushMark mfm when State == JoinState.InLobby: MirrorIn(mfm, mfm.LevelSeq); break;
+                case AnimBatch mab when State == JoinState.InLobby: MirrorIn(mab, mab.LevelSeq); break;
+                case AnimFull maf when State == JoinState.InLobby: MirrorIn(maf, maf.LevelSeq); break;
+                case EndCue mec when State == JoinState.InLobby: MirrorIn(mec, mec.LevelSeq); break;
                 case ActionReply ar when State == JoinState.InLobby:
                     _log.Write(LogCat.INPUT, LogLevel.Info, $"level {ar.LevelSeq}: reply {ar.ReqId}: {ar.Reason}");
                     PlayIn(Replies, ar, "reply");
@@ -387,6 +424,10 @@ namespace FusionMP.Core.Session
                     if (bs.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, bs.LevelSeq);
                     else PlayIn(Belt, bs, "belt");
                     break;
+                case BeltPose bp when State == JoinState.InLobby:
+                    if (bp.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, bp.LevelSeq);
+                    else PlayIn(BeltPoses, bp, "belt pose");
+                    break;
                 case DropState ds when State == JoinState.InLobby:
                     if (ds.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, ds.LevelSeq);
                     else PlayIn(Drops, ds, "drops");
@@ -394,6 +435,18 @@ namespace FusionMP.Core.Session
                 case UpgradeState us when State == JoinState.InLobby:
                     if (us.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, us.LevelSeq);
                     else PlayIn(Upgrades, us, "upgrades");
+                    break;
+                case ToolState ts when State == JoinState.InLobby:
+                    if (ts.LevelSeq != Level.Seq || Level.Phase != JoinPhase.Started) Stale(f.Type, ts.LevelSeq);
+                    else PlayIn(Tools, ts, "tools");
+                    break;
+                case PanAt pa when State == JoinState.InLobby:
+                    if (pa.LevelSeq == Level.Seq && Level.Enter != null) { Pan = pa; _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {pa.LevelSeq}: opening pan at host tick {pa.Tick}"); }
+                    else Stale(f.Type, pa.LevelSeq);
+                    break;
+                case PanMove pm when State == JoinState.InLobby:
+                    if (pm.LevelSeq == Level.Seq && Level.Enter != null) { Move = pm; _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {pm.LevelSeq}: opening pan camera move at host tick {pm.Tick}"); }
+                    else Stale(f.Type, pm.LevelSeq);
                     break;
                 case LevelWon lw when State == JoinState.InLobby:
                     if (lw.LevelSeq == Level.Seq && Level.Phase == JoinPhase.Started) Won = lw;
@@ -438,6 +491,9 @@ namespace FusionMP.Core.Session
             _client.Close(logReason);
             _log.Incident(failure, logReason);
         }
+
+        /// <summary>Test hook (bot op drop-link): closes the transport with no Bye, so the host sees a lost connection.</summary>
+        public void DropLinkForTest() => _client.Close("test: link dropped");
 
         public void Leave()
         {

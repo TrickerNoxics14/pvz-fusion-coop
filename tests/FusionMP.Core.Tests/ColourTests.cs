@@ -29,7 +29,7 @@ namespace FusionMP.Core.Tests
             Check.True(!CursorColors.Get(7, 0).Equals(PlayerColors.Get(0)), "chosen colour");
             Check.Equal(0, CursorColors.Next(CursorColors.Count - 1));                   // the list wraps
             var bytes = MessageCodec.ToPayload(new Cursors(1, new[] { new CursorPos(0, 0f, 0f, CursorItem.None, 0, 0) }));
-            bytes[bytes.Length - 1] = (byte)CursorColors.Count;
+            bytes[bytes.Length - 5] = (byte)CursorColors.Count;   // the colour byte, before the 4-byte held card number
             try { MessageCodec.Decode(new Frame(MsgType.Cursors, 1, 2, bytes)); Check.True(false, "accepted"); } catch (FrameException) { }
         }
     }

@@ -31,6 +31,13 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void Config_SixCopies_P5AndP6AreValid()
+        {
+            Check.Equal(TestCopyKind.Valid, TestCopyConfig.Parse("{\"id\":\"P5\"}").Kind);
+            Check.Equal(TestCopyKind.Valid, TestCopyConfig.Parse("{\"id\":\"P6\"}").Kind);
+        }
+
+        [Test]
         public static void Config_NegativePosition_IsFine()
             => Check.Equal(TestCopyKind.Valid, TestCopyConfig.Parse("{\"id\":\"P3\",\"window\":[-1920,0,960,540]}").Kind);
 
@@ -40,7 +47,7 @@ namespace FusionMP.Core.Tests
             Bad("{\"window\":[0,0,960,540]}", "missing id");
             Bad("{\"id\":\"\"}", "empty id");
             Bad("{\"id\":5}", "numeric id");
-            Bad("{\"id\":\"P5\"}", "P5");
+            Bad("{\"id\":\"P7\"}", "P7");
             Bad("{\"id\":\"P0\"}", "P0");
             Bad("{\"id\":\"..\\x\"}", "path chars");
             Bad("{\"id\":\"P1\\n\"}", "P1 + LF (JSON escape)");

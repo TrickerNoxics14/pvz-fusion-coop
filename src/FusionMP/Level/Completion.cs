@@ -7,7 +7,7 @@ namespace FusionMP.Level
     {
         public static bool Ready => GameAPP.LevelCompletion != null;
         public static bool Done(LevelType type, int level) => GameAPP.LevelCompletion.IsCompleted(type, level);
-        public static void Mark(LevelType type, int level) => GameAPP.LevelCompletion.SetCompleted(type, level, true);
+        public static void Mark(LevelType type, int level, bool value = true) => GameAPP.LevelCompletion.SetCompleted(type, level, value);
 
         /// <summary>The first <paramref name="length"/> entries of one kind, as the old array was.</summary>
         public static bool[] Copy(LevelType type, int length)

@@ -102,6 +102,15 @@ namespace FusionMP.Core.Tests
             Check.Equal("", LobbyLogic.StatusLine(null, null, null));
         }
 
+        [Test] public static void Lobby_Status_HostLostBeatsStaleLevelText()
+        {
+            Check.Equal(UserText.HostLost, LobbyLogic.StatusLine(UserText.LevelOver, UserText.HostLost, null, sessionEnded: true));
+            Check.Equal(UserText.LevelOver, LobbyLogic.StatusLine(UserText.LevelOver, UserText.HostLost, null, sessionEnded: false));
+            Check.Equal(UserText.LevelOver, LobbyLogic.StatusLine(UserText.LevelOver, "", null, sessionEnded: true));
+            Check.Equal(UserText.LeaveConfirm, LobbyLogic.StatusLine(UserText.LevelOver, UserText.HostLost, UserText.LeaveConfirm, sessionEnded: true));
+            Check.Equal("Wrong password.", LobbyLogic.StatusLine("The level is over.", "Wrong password.", null, sessionEnded: true));
+        }
+
         [Test] public static void Lobby_UserText_BadPortAndLeaveConfirm()
         {
             Check.Equal("Port must be a number from 1 to 65535.", UserText.BadPort);

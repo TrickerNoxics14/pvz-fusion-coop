@@ -34,6 +34,14 @@ namespace FusionMP.Core.Mirror
         public HostMirror(HostSession host, MpLog log) { _host = host; _log = log; }
 
         readonly List<VisualEvent> _visuals = new List<VisualEvent>();
+        readonly List<AnimSample> _anims = new List<AnimSample>();
+        readonly List<AnimFullEntry> _fulls = new List<AnimFullEntry>();
+
+        /// <summary>An animated entity's layer 0 (state change, or the 250 ms refresh).</summary>
+        public void Anim(AnimSample s) => _anims.Add(s);
+
+        /// <summary>An animator whole, for a new entity.</summary>
+        public void Full(AnimFullEntry e) => _fulls.Add(e);
 
         /// <summary>Something the host's game showed (animator trigger or parameter, flash, particle, damage number).</summary>
         public void Visual(VisualEvent e) => _visuals.Add(e);
@@ -72,6 +80,9 @@ namespace FusionMP.Core.Mirror
         {
             if (_host.Level == null || !_host.LevelStarted) { Clear(); return; }
             uint seq = _host.LevelSeq;
+            // The mark first: the host time everything after it belongs to (a friend shows it when its delayed clock gets there).
+            if (_spawns.Count > 0 || _changeOrder.Count > 0 || _anims.Count > 0 || _fulls.Count > 0 || _visuals.Count > 0 || _despawns.Count > 0)
+                _host.SendMirror(new FlushMark(seq, hostTick));
             if (RemovalsFirst)
             {
                 bool Old(EntityDespawn d) => _spawns.All(s => s.Id != d.Id);
@@ -81,6 +92,10 @@ namespace FusionMP.Core.Mirror
             foreach (var s in _spawns) _host.SendMirror(s with { LevelSeq = seq });
             if (_changeOrder.Count > 0)
                 foreach (var b in StateBatch.Split(seq, hostTick, _changeOrder.Select(id => _changes[id]).ToList())) _host.SendMirror(b);
+            // The animation clock and each new animator whole after the states, before the visuals: a trigger then lands on a
+            // friend's animator that already has the host's state.
+            if (_anims.Count > 0) foreach (var b in AnimBatch.Split(seq, hostTick, _anims)) _host.SendMirror(b);
+            if (_fulls.Count > 0) foreach (var f in AnimFull.Split(seq, hostTick, _fulls)) _host.SendMirror(f);
             // Visuals after states (their entities exist and are placed) and before removals (a death trigger first).
             if (_visuals.Count > 0) foreach (var v in VisualBatch.Split(seq, hostTick, _visuals)) _host.SendMirror(v);
             foreach (var d in _despawns) _host.SendMirror(d with { LevelSeq = seq });
@@ -88,7 +103,7 @@ namespace FusionMP.Core.Mirror
             Clear();
         }
 
-        void Clear() { _spawns.Clear(); _changes.Clear(); _changeOrder.Clear(); _despawns.Clear(); _visuals.Clear(); _board = null; }
+        void Clear() { _spawns.Clear(); _changes.Clear(); _changeOrder.Clear(); _despawns.Clear(); _visuals.Clear(); _anims.Clear(); _fulls.Clear(); _board = null; }
 
         /// <summary>Once a second: remember the host's samples for this tick and send their hash.</summary>
         public void Hash(uint hostTick, IReadOnlyList<EntitySample> samples, int sun, int wave)
@@ -102,7 +117,9 @@ namespace FusionMP.Core.Mirror
         static string F(float v) => v.ToString("0.00", CultureInfo.InvariantCulture);
 
         /// <summary>Handles friends' SyncDetails: every mismatch is logged as a bug with the entities that differ, then a snapshot goes to that friend.</summary>
-        public void Pump(Func<Snapshot> snapshot)
+        /// <param name="fulls">Every animator whole (null: none): sent after the snapshot to the same friend, who needs the host's
+        /// parameters and layers for what is already on the lawn.</param>
+        public void Pump(Func<Snapshot> snapshot, Func<IReadOnlyList<AnimFullEntry>>? fulls = null)
         {
             foreach (var (peer, d) in _host.TakeSyncDetails())
             {
@@ -136,6 +153,7 @@ namespace FusionMP.Core.Mirror
                 _lastSnap[peer] = now;
                 var snap = snapshot();
                 _host.SendMirrorTo(peer, snap);
+                if (fulls != null) foreach (var part in AnimFull.Split(snap.LevelSeq, snap.HostTick, fulls())) _host.SendMirrorTo(peer, part);
                 _log.Write(LogCat.SYNC, LogLevel.Info, $"snapshot sent to player {peer}: {snap.Spawns.Length} entities");
             }
         }

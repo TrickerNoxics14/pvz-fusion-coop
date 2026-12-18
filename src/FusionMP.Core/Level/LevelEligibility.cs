@@ -6,8 +6,22 @@ namespace FusionMP.Core.Level
     /// <summary>What the game says about the level just loaded (read at runtime, never from level numbers).</summary>
     public sealed record LevelFlags(int LevelType, bool CanSelectCard, bool HasLevelData, bool HasTutor, IReadOnlyDictionary<string, bool> BoardTags);
 
+    /// <summary>What the host does with the board it reads right after EnterGame while the pan is held.</summary>
+    public enum EarlyReading { Wait, Go, Release }
+
     public static class LevelEligibility
     {
+        /// <summary>Right after EnterGame: a card level needs its slots read (else wait a little); a level that gives its own cards
+        /// needs none; anything else is not offered early (released at once, the old flow decides at the card screen).</summary>
+        public static EarlyReading EarlyRead(LevelFlags f, int slots, bool proven)
+            => proven ? EarlyReading.Go
+             : f.CanSelectCard ? (slots > 0 ? EarlyReading.Go : EarlyReading.Wait)
+             : NoCardPick(f) ? EarlyReading.Go : EarlyReading.Release;
+
+        /// <summary>The early look and the look at the card screen (or InGame) come to the same decision.</summary>
+        public static bool EarlyLookAgrees(LevelFlags early, LevelFlags now)
+            => NoCardPick(early) == NoCardPick(now) && IsConveyor(early) == IsConveyor(now) && (WhyNot(early) == null) == (WhyNot(now) == null);
+
         /// <summary>Level styles stage 2 cannot play together (research m2-level-flow.md section 3). Tutorial levels (isTutor, TutorManager)
         /// are played together (owner, 2026-12-02: "Play them together"); HasTutor is only logged.</summary>
         public static readonly string[] BlockingTags =
@@ -37,7 +51,9 @@ namespace FusionMP.Core.Level
         }
 
         /// <summary>Rules a conveyor minigame may add on top of the belt.</summary>
-        static readonly string[] BeltRules = { "isNight", "isRoof", "bungiBattle", "isSquash", "isLoonGame", "smallZombie", "isSuperRandom", "isElementRandom", "enableAllTravelPlant" };   // boss fights (77, 144) unproven: solo
+        /// <summary>Dr. Zomboss on a belt (77; 144 is a snow boss, tag snowBoss: still solo) is played together since 2026-12-10: the boss's own choices are blocked on
+        /// friends and its parts come from the host. (The adventure boss belt is not a challenge: IsConveyor's type 0 path.)</summary>
+        static readonly string[] BeltRules = { "isNight", "isRoof", "bungiBattle", "isSquash", "isLoonGame", "smallZombie", "isSuperRandom", "isElementRandom", "enableAllTravelPlant", "isBoss", "isBoss2" };
 
         /// <summary>A conveyor level: Adventure 27, 36, 45, or a challenge-menu minigame on a belt. Cards arrive on a belt
         /// and are dealt in turn (BeltDeal).</summary>
@@ -67,17 +83,26 @@ namespace FusionMP.Core.Level
         /// <summary>The Gods challenges: each card is a plant's upgrade button, so the host picks them on the card screen
         /// and every player then has the same ones (owner 2026-12-05).</summary>
         public static bool HostPicks(int levelType, int number)
-            => levelType == 1 && number is 40 or 41 or 72 or 73 or 84 or 85 or 88 or 113 or 121 or 130 or 159 or 170 or 196;
+            => levelType == TowerType || levelType == 1 && number is 40 or 41 or 72 or 73 or 84 or 85 or 88 or 113 or 121 or 130 or 159 or 170 or 196;
 
         /// <summary>Levels whose cards change or cost differently per game (gacha, tower defense): friends see the
         /// host's cards and plant from them (4.2).</summary>
-        public static bool SharedCards(int levelType, int number) => levelType == 1 && number is 179 or 180 or 181 or 196;
+        public static bool SharedCards(int levelType, int number) => levelType == TowerType || levelType == 1 && number is 179 or 180 or 181 or 196;
+
+        /// <summary>The game's tower defense mode ("Classic Tower: Defense Mode", LevelType.TowerLevel): a mode of its own,
+        /// shared 2026-12-12. The host picks the cards; friends have the same ones at the host's prices.</summary>
+        public const int TowerType = 9;
+
+        /// <summary>The level types whose board the mod may tear down on a friend (LevelType: Adventure, challenge, puzzle,
+        /// survival, tower defense). A friend brought into a type missing here could never leave it.</summary>
+        public static bool CanTearDown(int levelType) => levelType is 0 or 1 or 2 or 3 or TowerType;
 
         /// <summary>Levels outside Travel that open the upgrade-card menu: everyone votes, as on Travel.</summary>
         public static bool CardVotes(int levelType, int number) => levelType == 1 && number == 181;
 
-        /// <summary>Blessings and Curses (119, 120): the difficulty menu is the game's multiple-choice screen; everyone votes.</summary>
-        public static bool ChoiceVotes(int levelType, int number) => levelType == 1 && number is 119 or 120;
+        /// <summary>The game's multiple-choice screen (DifficultyMgr), everyone votes: Blessings and Curses (challenges 119, 120: its
+        /// difficulty) and Odyssey Investment (Survival 37, 38, 40: Casual or Challenge mode; 2026-12-10).</summary>
+        public static bool ChoiceVotes(int levelType, int number) => levelType == 1 && number is 119 or 120 || levelType == 3 && number is 37 or 38 or 40;
 
         /// <summary>Scratch Off: one scratch card for everyone, bought and scratched by any player.</summary>
         public static bool ScratchCards(int levelType, int number) => levelType == 1 && number == 195;
@@ -93,7 +118,12 @@ namespace FusionMP.Core.Level
 
         /// <summary>Host alone (trial 2026-12-05): 37, 38 and 40 open a mode-choice box on every screen; the shop of 24
         /// did not finish a round in the trial.</summary>
-        public static bool TravelStaysSolo(int levelType, int number) => levelType == 3 && (number == 37 || number == 38 || number == 40);
+        /// <summary>Levels whose opening camera pan is held for friends (2026-12-10): the host decides from the board right after
+        /// EnterGame. Challenges read their cards from the bank (later); host-picks levels need the host's cards first: both stay as they were.</summary>
+        public static bool PanSync(int levelType, int number) => levelType is 0 or 3 && !HostPicks(levelType, number) && !TravelStaysSolo(levelType, number);
+
+        /// <summary>No Travel level stays solo since 2026-12-10 (Investment's mode box is a vote: ChoiceVotes).</summary>
+        public static bool TravelStaysSolo(int levelType, int number) => false;
 
         /// <summary>A Survival level: a card pick before each round; day, night, roof, endless and Travel.</summary>
         public static bool IsSurvival(LevelFlags f)

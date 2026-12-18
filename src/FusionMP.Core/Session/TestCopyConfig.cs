@@ -9,7 +9,7 @@ namespace FusionMP.Core.Session
     /// <summary>Parsed UserData/FusionMP/testcopy.json. Pure; the mod decides what to do with Invalid (fail closed).</summary>
     public sealed record TestCopyConfig(TestCopyKind Kind, string Id, int[] Window, bool Mute, string Reason)
     {
-        static readonly Regex IdRx = new Regex(@"^P[1-4]\z", RegexOptions.CultureInvariant);
+        static readonly Regex IdRx = new Regex(@"^P[1-6]\z", RegexOptions.CultureInvariant);
         public static readonly int[] DefaultWindow = { 0, 0, 960, 540 };
 
         public static TestCopyConfig Absent() => new TestCopyConfig(TestCopyKind.Absent, "", DefaultWindow, false, "");
@@ -27,7 +27,7 @@ namespace FusionMP.Core.Session
                 if (r.ValueKind != JsonValueKind.Object) return Bad("top level is not an object");
                 if (!r.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String) return Bad("missing or non-string id");
                 string id = idEl.GetString() ?? "";
-                if (!IdRx.IsMatch(id)) return Bad(@"id must match ^P[1-4]\z");
+                if (!IdRx.IsMatch(id)) return Bad(@"id must match ^P[1-6]\z");
                 int[] win = DefaultWindow;
                 if (r.TryGetProperty("window", out var w))
                 {

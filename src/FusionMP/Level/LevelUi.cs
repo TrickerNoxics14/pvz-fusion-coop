@@ -5,6 +5,7 @@ using FusionMP.Core.Level;
 using FusionMP.Core.Logging;
 using FusionMP.Core.Net;
 using FusionMP.Core.Session;
+using FusionMP.Core.Ui;
 using FusionMP.Ui;
 using Il2CppTMPro;
 using UnityEngine;
@@ -54,7 +55,7 @@ namespace FusionMP.Level
 
         public static void Frame()
         {
-            try { FrameInner(); }
+            try { NoticeFrame(); FrameInner(); }
             catch (Exception ex)
             {
                 if (!_broken) MpLog.I.Error(LogCat.ERROR, "LevelUi failed; teammate UI off for this level: " + ex);
@@ -65,6 +66,7 @@ namespace FusionMP.Level
 
         static void FrameInner()
         {
+            if (_askStrip != null && !FusionMP.Core.Level.CardScreenMenus.KeepAsk(Net.Join != null, JoinDriver.InCardPick)) HideLeaveAsk();
             if (JoinDriver.Frozen && _frozen == null && _frozenText != null) ShowFrozen(_frozenText);   // retry until the level UI exists
             if (_line != null && _playTextUntil > 0f && Time.unscaledTime >= _playTextUntil)
             {
@@ -84,8 +86,21 @@ namespace FusionMP.Level
 
             var mates = state!.Players.Where(p => p.Id != me).ToList();
             string key = string.Join(";", mates.Select(p => $"{p.Id}:{p.Ready}:{string.Join(",", p.Forced)}:{string.Join(",", p.Picks.Select(x => x.Plant + (x.IsExtra ? "x" : "")))}:{name(p.Id)}"));
+            bool tick = Time.unscaledTime >= _nextDim || key != _dimKey;   // 5 times a second, or at once on a change
+            Measured? m = null;
+            if (tick)
+            {
+                // The game's buttons are measured each time: saved loadouts and CustomizeLib's button come and go.
+                m = Measure(mates);
+                if (m != null && m.Rows.Compact != _rowsPlan.Compact) _rowsKey = "";   // the rows change size
+                if (m != null) _rowsPlan = m.Rows;
+            }
             if (key != _rowsKey) { _rowsKey = key; Rows(tpl, mates, name); }
-            if (Time.unscaledTime >= _nextDim || key != _dimKey) { _nextDim = Time.unscaledTime + 0.2f; _dimKey = key; DimLibrary(mates); }   // 5 times a second, or at once on a change
+            if (tick)
+            {
+                _nextDim = Time.unscaledTime + 0.2f; _dimKey = key; DimLibrary(mates);
+                if (m != null) PlaceWaiting(m);
+            }
 
             string waiting = Net.Host != null ? (HostDriver.LastRefusal ?? state.Waiting) : state.Waiting;
             _waiting?.Set(waiting ?? "");
@@ -100,6 +115,9 @@ namespace FusionMP.Level
                 var h = Net.Host; var j = Net.Join;
                 bool running = (h != null ? h.LevelStarted : j != null && j.Level.Phase == Core.Level.JoinPhase.Started)
                     && GameCalls.BoardAlive() && !GameCalls.OnCardScreen();
+                // Tower defense: the game's upgrade menu opens on the left, where the list is drawn: out of its way meanwhile.
+                var upgrade = running ? Il2Cpp.TowerUpgradeMenu.Instance : null;
+                if (upgrade != null && upgrade.gameObject.activeInHierarchy) running = false;
                 var parent = running ? UiParent() : null;
                 if (parent == null) { PlayerListView.Hide(); return; }
                 PlayerListView.Frame(state, h?.Players ?? j!.Players, parent);
@@ -131,6 +149,95 @@ namespace FusionMP.Level
             return rt;
         }
 
+        // ---------------------------------------------------------------- measured layout (owner 2026-12-09)
+
+        static RowsPlan _rowsPlan;
+        static WaitPlan? _placed;
+
+        sealed class Measured
+        {
+            public float W, H;
+            public List<Box> Buttons = new List<Box>();
+            public RowsPlan Rows;
+        }
+
+        /// <summary>A RectTransform's box in <paramref name="root"/>'s pixels from its bottom-left corner (y up).</summary>
+        internal static Box? InRoot(RectTransform target, RectTransform root)
+        {
+            var r = target.rect;
+            if (r.width <= 0f || r.height <= 0f) return null;
+            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue;
+            foreach (var c in new[] { new Vector3(r.xMin, r.yMin), new Vector3(r.xMin, r.yMax), new Vector3(r.xMax, r.yMin), new Vector3(r.xMax, r.yMax) })
+            {
+                var p = root.InverseTransformPoint(target.TransformPoint(c));
+                x0 = Math.Min(x0, p.x); y0 = Math.Min(y0, p.y); x1 = Math.Max(x1, p.x); y1 = Math.Max(y1, p.y);
+            }
+            var rr = root.rect;
+            return new Box((x0 + x1) / 2 - rr.xMin, (y0 + y1) / 2 - rr.yMin, x1 - x0, y1 - y0);
+        }
+
+        /// <summary>The shown buttons of the two columns (each direct child that is active; the grids lay out only those) and
+        /// the shown Previous / Next page buttons.</summary>
+        internal static List<(string Path, RectTransform Rect)> Buttons()
+        {
+            var list = new List<(string, RectTransform)>();
+            var ui = Il2Cpp.InGameUI.Instance;
+            if (ui == null) return list;
+            foreach (var path in ChooserLayout.SingleButtons)
+            {
+                var t = ui.transform.Find(path);
+                var rt = t != null ? t.GetComponent<RectTransform>() : null;
+                if (rt != null && t!.gameObject.activeInHierarchy) list.Add((path, rt));
+            }
+            foreach (var col in ChooserLayout.ButtonColumns)
+            {
+                var t = ui.transform.Find(col);
+                if (t == null || !t.gameObject.activeInHierarchy) continue;
+                for (int i = 0; i < t.childCount; i++)
+                {
+                    var b = t.GetChild(i);
+                    var rt = b.GetComponent<RectTransform>();
+                    if (rt != null && b.gameObject.activeInHierarchy) list.Add((col + "/" + b.name, rt));
+                }
+            }
+            return list;
+        }
+
+        static Measured? Measure(List<PlayerPicks> mates)
+        {
+            var root = _root?.GetComponent<RectTransform>();
+            if (root == null) return null;
+            var m = new Measured { W = root.rect.width, H = root.rect.height };
+            if (m.W < 1f || m.H < 1f) return null;
+            foreach (var (_, rt) in Buttons()) { var b = InRoot(rt, root); if (b != null) m.Buttons.Add(b.Value); }
+            var slots = mates.Take(Core.Session.JoinRules.MaxPlayers - 1).Select(p => Math.Max(1, (int)p.Share)).ToList();
+            m.Rows = ChooserLayout.Rows(slots, m.W, m.H, m.Buttons);
+            return m;
+        }
+
+        /// <summary>The waiting line in the free place ChooserLayout picks; moved and logged only when that place changes (once
+        /// per card screen unless buttons or teammates come and go).</summary>
+        static void PlaceWaiting(Measured m)
+        {
+            if (_waiting == null) return;
+            var w = ChooserLayout.Waiting(m.W, m.H, m.Buttons, m.Rows);
+            // A pressed game button moves down a few pixels: the line stays put for such small changes.
+            if (_placed is WaitPlan was && was.Spot == w.Spot && Math.Abs(was.Left - w.Left) < 6f && Math.Abs(was.Middle - w.Middle) < 6f
+                && Math.Abs(was.Width - w.Width) < 6f) return;
+            _placed = w;
+            var wr = _waiting.T.GetComponent<RectTransform>();
+            wr.anchorMin = wr.anchorMax = new Vector2(w.Left / m.W, w.Middle / m.H);
+            wr.pivot = new Vector2(0f, 0.5f);
+            wr.sizeDelta = new Vector2(w.Width, w.Height);
+            wr.anchoredPosition = Vector2.zero;
+            MpLog.I.Info(LogCat.LEVEL, $"ui: waiting line {w.Spot} at ({w.Left:0},{w.Middle:0}) {w.Width:0}x{w.Height:0}; buttons top {ChooserLayout.TopOf(m.Buttons, 0, m.W):0} ({m.Buttons.Count} shown); rows {(m.Rows.Compact ? "small" : "normal")} bottom {m.Rows.Bottom:0} right {m.Rows.Right:0}{(m.Rows.Fits ? "" : " (reach the buttons)")}; UI {m.W:0}x{m.H:0}");
+        }
+
+        /// <summary>Bot: the waiting line's RectTransform while the card screen shows it.</summary>
+        internal static RectTransform? WaitingRect => _waiting?.T != null ? _waiting.T.GetComponent<RectTransform>() : null;
+        internal static string? WaitingText => _waiting?.T != null ? _waiting.T.text : null;
+        internal static RectTransform? RowsRect => _root != null ? _root.transform.Find("Rows")?.GetComponent<RectTransform>() : null;
+
         static void Build(Templates tpl, Transform parent)
         {
             _root = UiKit.NewRect("FusionMP_Teammates", parent, parent.gameObject.layer);
@@ -140,7 +247,9 @@ namespace FusionMP.Level
             UiKit.KeepInside(wl.T, 24, 2);
             try { wl.T.outlineWidth = 0.15f; wl.T.outlineColor = new Color32(20, 12, 4, 255); wl.T.color = Color.white; } catch { }
             _waiting = wl;
-            _rowsKey = "";
+            // A new line starts at the default place: forget the last screen's plans (when the game destroyed the old UI,
+            // HideCardScreen found _root already gone and left them).
+            _rowsKey = ""; _rowsPlan = default; _placed = null;
             MpLog.I.Info(LogCat.LEVEL, "ui: teammate rows built");
         }
 
@@ -151,22 +260,18 @@ namespace FusionMP.Level
             var rows = UiKit.NewRect("Rows", _root.transform, _root.layer);
             UiKit.Stretch(rows, _root.transform, 0, 0, 0, 0);
             var bankArt = GameObject.Find(BankArtPath);
-            // Up to three teammates as the owner approved; four or five (stage 5) use closer, smaller rows.
-            bool many = mates.Count > 3;
-            if (_waiting != null)
-            {
-                var wr = _waiting.T.GetComponent<RectTransform>();
-                // With four or five rows there is no room below them (the game's buttons): beside them instead.
-                wr.anchorMin = wr.anchorMax = new Vector2(many ? 0.56f : 0.44f, many ? 0.55f : 0.27f);
-                wr.sizeDelta = new Vector2(many ? 620 : 900, 90);
-            }
+            // Up to three teammates as the owner approved; four or five (stage 5) use closer, smaller rows, and so do fewer
+            // when the normal rows would reach the game's buttons under them (ChooserLayout.Rows, measured in Frame). The
+            // waiting line is placed in PlaceWaiting, clear of both.
+            bool many = _rowsPlan.Compact || mates.Count > 3;
+            float nameH = ChooserLayout.NameHeight(many), left = ChooserLayout.RowsLeft;
             for (int i = 0; i < mates.Count && i < Core.Session.JoinRules.MaxPlayers - 1; i++)
             {
                 var p = mates[i];
-                float top = 0.80f - i * (many ? 0.115f : 0.17f);
+                float top = ChooserLayout.RowTop(i, many);
                 var (r, g, b) = PlayerColors.Get(p.Id);
-                var nl = UiKit.Label(tpl, rows.transform, "Name" + p.Id, name(p.Id), 0, 0, 640, many ? 44 : 70, many ? 40 : 56, TextAlignmentOptions.Left);
-                At(nl.T.gameObject, rows.transform, 0.44f, top + 0.02f, 640, many ? 44 : 70, 0f, 1f);
+                var nl = UiKit.Label(tpl, rows.transform, "Name" + p.Id, name(p.Id), 0, 0, ChooserLayout.NameWidth, nameH, ChooserLayout.NameFont(many), TextAlignmentOptions.Left);
+                At(nl.T.gameObject, rows.transform, left, top + ChooserLayout.NameAbove, ChooserLayout.NameWidth, nameH, 0f, 1f);
                 nl.T.enableVertexGradient = false;
                 // The player's colour, lifted a little toward white with a thin dark outline, so it reads on the lawn.
                 nl.T.color = Color.Lerp(new Color32(r, g, b, 255), Color.white, 0.3f);
@@ -174,7 +279,8 @@ namespace FusionMP.Level
                 UiKit.KeepInside(nl.T, 28, 1);
 
                 int slots = Math.Max(1, (int)p.Share);
-                float cardW = many ? 38 : 54, cardH = many ? 52 : 76, gap = 4, stripW = slots * (cardW + gap) + 18, stripH = cardH + 14;
+                float cardW = ChooserLayout.CardW(many), cardH = ChooserLayout.CardH(many), gap = ChooserLayout.CardGap;
+                float stripW = ChooserLayout.StripWidth(slots, many), stripH = ChooserLayout.StripHeight(many);
                 GameObject strip;
                 if (bankArt != null)
                 {
@@ -182,7 +288,7 @@ namespace FusionMP.Level
                     foreach (var c in strip.GetComponentsInChildren<Collider2D>(true)) c.enabled = false;
                 }
                 else strip = UiKit.NewRect("Bank" + p.Id, rows.transform, rows.layer);
-                At(strip, rows.transform, 0.44f, top - (many ? 0.026f : 0.045f), stripW, stripH, 0f, 1f);
+                At(strip, rows.transform, left, top - ChooserLayout.StripBelow(many), stripW, stripH, 0f, 1f);
                 var img = strip.GetComponent<Image>(); if (img != null) img.raycastTarget = false;
 
                 var shown = p.Forced.Select(f => (plant: f, extra: false)).Concat(p.Picks.Select(x => (plant: x.Plant, extra: x.IsExtra))).Take(slots).ToList();
@@ -197,8 +303,9 @@ namespace FusionMP.Level
                     rt.anchoredPosition = new Vector2(9 + k * (cardW + gap), 0);
                 }
 
-                var (box, mark) = UiKit.CheckBox(tpl, rows.transform, "Ready" + p.Id, 0, 0, 40);
-                At(box, rows.transform, 0.44f, top - 0.045f, 40, 40, 0f, 1f).anchoredPosition = new Vector2(stripW + 12, -(stripH - 40) / 2);
+                var (box, mark) = UiKit.CheckBox(tpl, rows.transform, "Ready" + p.Id, 0, 0, ChooserLayout.BoxSize);
+                At(box, rows.transform, left, top - ChooserLayout.StripBelow(many), ChooserLayout.BoxSize, ChooserLayout.BoxSize, 0f, 1f).anchoredPosition
+                    = new Vector2(stripW + ChooserLayout.BoxGap, -(stripH - ChooserLayout.BoxSize) / 2);
                 mark.SetActive(p.Ready);
             }
         }
@@ -350,7 +457,12 @@ namespace FusionMP.Level
             try
             {
                 HideCardScreen();
-                if (_frozen != null) return;
+                if (_frozen != null)
+                {
+                    // The strip already exists (shown while waiting for the host): its text follows, unless a play text is showing.
+                    if (_line != null && _playTextUntil <= 0f) { try { _line.T.text = text; } catch { } }
+                    return;
+                }
                 var tpl = UiKit.LoadTemplates();
                 var parent = UiParent();
                 if (tpl == null || parent == null) return;
@@ -449,11 +561,106 @@ namespace FusionMP.Level
             _waitLabel = null;
         }
 
+        // ---------------------------------------------------------------- friend's "Leave the session?" question (card screen)
+
+        // short notice strip ("X left."), no button: built like the waiting strip but higher up (0.82), hides itself
+
+        static GameObject? _noticeStrip;
+        static UiLabel? _noticeLabel;
+        static float _noticeUntil;
+        public static string? NoticeText => _noticeStrip != null && _noticeLabel != null ? _noticeLabel.T.text : null;
+
+        public static void ShowNotice(string text, float seconds)
+        {
+            try
+            {
+                _noticeUntil = Time.unscaledTime + Math.Max(0.5f, seconds);
+                if (_noticeStrip == null)
+                {
+                    var tpl = UiKit.LoadTemplates();
+                    var parent = UiParent();
+                    if (tpl == null || parent == null) return;
+                    _noticeStrip = UiKit.Clone(tpl.Background, "FusionMP_Notice");
+                    for (int i = _noticeStrip.transform.childCount - 1; i >= 0; i--) UnityEngine.Object.DestroyImmediate(_noticeStrip.transform.GetChild(i).gameObject);
+                    foreach (var t in _noticeStrip.GetComponentsInChildren<TMP_Text>(true)) UnityEngine.Object.DestroyImmediate(t);
+                    At(_noticeStrip, parent, 0.5f, 0.82f, 900, 160);
+                    _noticeLabel = UiKit.Label(tpl, _noticeStrip.transform, "Line", text, 0, 0, 820, 110, 44, TextAlignmentOptions.Center);
+                    At(_noticeLabel.T.gameObject, _noticeStrip.transform, 0.5f, 0.45f, 820, 110);
+                    UiKit.KeepInside(_noticeLabel.T, 28, 2);
+                    MpLog.I.Info(LogCat.LEVEL, "ui: notice strip: " + text);
+                }
+                else if (_noticeLabel != null && _noticeLabel.T.text != text) _noticeLabel.T.text = text;
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "ui: notice strip: " + ex.Message); }
+        }
+
+        static void NoticeFrame()
+        {
+            if (_noticeStrip != null && Time.unscaledTime >= _noticeUntil) HideNotice();
+        }
+
+        public static void HideNotice()
+        {
+            if (_noticeStrip != null) { try { UnityEngine.Object.Destroy(_noticeStrip); } catch { } _noticeStrip = null; }
+            _noticeLabel = null;
+        }
+
+        static GameObject? _askStrip;
+        static UiButton? _askLeave, _askStay;
+        static UiLabel? _askLabel;
+
+        public static bool AskUp => _askStrip != null;
+        internal static string? AskText => _askLabel != null ? _askLabel.T.text : null;
+        internal static string? FrozenText => _line != null ? _line.T.text : null;
+        internal static bool LeaveUp => _frozen != null && _leave != null && _leave.Go != null && _leave.Go.activeInHierarchy;
+
+        /// <summary>Main Menu on a friend's card screen: the question, Leave runs <paramref name="onLeave"/>, Stay closes it.</summary>
+        public static void ShowLeaveAsk(Action onLeave)
+        {
+            if (_askStrip != null) return;
+            try
+            {
+                var tpl = UiKit.LoadTemplates();
+                var parent = UiParent();
+                if (tpl == null || parent == null) return;
+                _askStrip = UiKit.Clone(tpl.Background, "FusionMP_LeaveAsk");
+                for (int i = _askStrip.transform.childCount - 1; i >= 0; i--) UnityEngine.Object.DestroyImmediate(_askStrip.transform.GetChild(i).gameObject);
+                foreach (var t in _askStrip.GetComponentsInChildren<TMP_Text>(true)) UnityEngine.Object.DestroyImmediate(t);
+                var img = _askStrip.GetComponent<Image>(); if (img != null) img.raycastTarget = false;
+                At(_askStrip, parent, 0.5f, 0.6f, 900, 260);
+                _askLabel = UiKit.Label(tpl, _askStrip.transform, "Line", UserText.LeaveSessionAsk, 0, 0, 820, 110, 44, TextAlignmentOptions.Center);
+                At(_askLabel.T.gameObject, _askStrip.transform, 0.5f, 0.68f, 820, 110);
+                UiKit.KeepInside(_askLabel.T, 28, 2);
+                _askLeave = UiKit.Button(tpl, tpl.ButtonSmall, _askStrip.transform, "Leave", UserText.Leave, 0, 0, 300, 90, 38, () => { HideLeaveAsk(); onLeave(); });
+                At(_askLeave.Go, _askStrip.transform, 0.28f, 0.28f, 300, 90);
+                _askStay = UiKit.Button(tpl, tpl.ButtonSmall, _askStrip.transform, "Stay", UserText.Stay, 0, 0, 300, 90, 38, HideLeaveAsk);
+                At(_askStay.Go, _askStrip.transform, 0.72f, 0.28f, 300, 90);
+                MpLog.I.Info(LogCat.LEVEL, "ui: leave question shown");
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "ui: leave question: " + ex.Message); }
+        }
+
+        public static void HideLeaveAsk()
+        {
+            if (_askLeave != null) { UiKit.Forget(_askLeave); _askLeave = null; }
+            if (_askStay != null) { UiKit.Forget(_askStay); _askStay = null; }
+            if (_askStrip != null) { try { UnityEngine.Object.Destroy(_askStrip); } catch { } _askStrip = null; }
+            _askLabel = null;
+        }
+
+        /// <summary>Test copies: press one of the question's or the frozen strip's buttons ("ask-leave", "ask-stay", "strip-leave").</summary>
+        internal static void BotPress(string which)
+        {
+            var b = which switch { "ask-leave" => _askLeave, "ask-stay" => _askStay, "strip-leave" => _leave, _ => null };
+            if (b == null || b.Click == null) throw new InvalidOperationException(which + " is not shown");
+            b.Click();
+        }
+
         // ---------------------------------------------------------------- teardown
 
         static void HideCardScreen()
         {
-            if (_root != null) { UnityEngine.Object.Destroy(_root); _root = null; _waiting = null; _rowsKey = ""; }
+            if (_root != null) { UnityEngine.Object.Destroy(_root); _root = null; _waiting = null; _rowsKey = ""; _rowsPlan = default; _placed = null; }
             UndimAll();
             if (_startLabel != null)
             {
@@ -470,6 +677,8 @@ namespace FusionMP.Level
             if (_frozen != null) { try { UnityEngine.Object.Destroy(_frozen); } catch { } _frozen = null; }
             _line = null; _playTextUntil = 0f;
             HideWaiting();
+            HideNotice();
+            HideLeaveAsk();
         }
     }
 }

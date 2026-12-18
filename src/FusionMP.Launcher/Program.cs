@@ -20,7 +20,41 @@ namespace FusionMP.Launcher
         static void Main(string[] args)
         {
             ApplicationConfiguration();
-            Application.Run(new LauncherForm(args));
+            // Opened straight from the zip, Windows runs a lone copy from a temp folder: it cannot find the game, and
+            // updating it would only change that copy.
+            if (RunFromZip(AppContext.BaseDirectory))
+            {
+                MessageBox.Show("Unpack (extract) the whole zip into a folder first, then open the launcher from that folder.", "PvZ Fusion 4.2 Co-op", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            // One launcher at a time: two would install and update the same files together. The one started by a
+            // launcher update waits a moment for the old one to close.
+            using var one = new Mutex(false, @"Local\FusionMP-Launcher-4.2");
+            bool mine;
+            try { mine = one.WaitOne(args.Contains("--updated") ? TimeSpan.FromSeconds(15) : TimeSpan.Zero); }
+            catch (AbandonedMutexException) { mine = true; }   // the other one ended without letting go
+            if (!mine)
+            {
+                MessageBox.Show("The launcher is already open.", "PvZ Fusion 4.2 Co-op", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try { Application.Run(new LauncherForm(args)); }
+            finally { one.ReleaseMutex(); }
+        }
+
+        /// <summary>Windows' zip view runs a program from %TEMP%\Temp1_name.zip\ (or a 7-Zip/WinRAR temp folder).</summary>
+        static bool RunFromZip(string folder)
+        {
+            try
+            {
+                string temp = Path.GetFullPath(Path.GetTempPath());
+                string here = Path.GetFullPath(folder);
+                if (!here.StartsWith(temp, StringComparison.OrdinalIgnoreCase)) return false;
+                string rest = here.Substring(temp.Length);
+                return rest.StartsWith("Temp", StringComparison.OrdinalIgnoreCase) && rest.Contains(".zip", StringComparison.OrdinalIgnoreCase)
+                    || rest.StartsWith("7zO", StringComparison.Ordinal) || rest.StartsWith("7zE", StringComparison.Ordinal) || rest.StartsWith("Rar$", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return false; }
         }
 
         static void ApplicationConfiguration()
@@ -50,7 +84,8 @@ namespace FusionMP.Launcher
             return root != null && File.Exists(Path.Combine(root, "Game Files", "FusionMP-4.2.txt")) ? root : null;
         }
         bool _busy;
-        GameCheck? _check;   // the last look at the game files; null: not looked, or the list could not be read
+        GameCheck? _check;
+        Task<byte[]>? _listFetch;   // the game-file list, started when the window shows   // the last look at the game files; null: not looked, or the list could not be read
 
         /// <summary>The launcher keeps itself current: a newer one signed by the owner is downloaded, swapped in for this file and
         /// started, so nobody has to fetch or delete anything. True when this window is being replaced.</summary>
@@ -68,9 +103,11 @@ namespace FusionMP.Launcher
             {
                 byte[] json;
                 try { json = await Task.Run(() => Fetch(LauncherUpdate.Manifest)); }
-                catch (Exception) { _launcherNote = "Could not check for a newer launcher (no connection?)."; return false; }
+                catch (Exception ex) { _launcherNote = "Could not check for a newer launcher: " + Downloader.Explain(ex) + "."; return false; }
                 var m = LauncherUpdate.Newer(json, FusionMP.Updater.PublicKey.Pem, LauncherUpdate.Build);
                 if (m == null) { _launcherNote = "The launcher is up to date (build " + LauncherUpdate.Build + ")."; return false; }
+                // Something else started while the list was fetched (a download, an install): not now, it would be cut off.
+                if (_busy && !manual) { _launcherNote = "A newer launcher is ready: press Check for updates when this is done."; return false; }
                 Busy(true);
                 _status.Text = "Updating the launcher...";
                 string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
@@ -82,8 +119,13 @@ namespace FusionMP.Launcher
                 Application.Exit();
                 return true;
             }
-            catch (Exception) { Busy(false); return false; }   // no connection or the like: carry on with this launcher
-            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { } }
+            catch (Exception ex)   // no connection or the like: carry on with this launcher, and say so
+            {
+                Busy(false);
+                _launcherNote = "Could not update the launcher: " + Downloader.Explain(ex) + ".";
+                return false;
+            }
+            finally { DeletePartial(temp); }
         }
 
         /// <summary>Compares the game folder with the owner's signed list of the original files. Says what it found.</summary>
@@ -93,8 +135,10 @@ namespace FusionMP.Launcher
             string root = Path.Combine(_game, "Game Files");
             _check = null;
             GameManifest? list;
-            try { list = GameManifest.Read(await Task.Run(() => Fetch(GameManifest.FileName)), FusionMP.Updater.PublicKey.Pem); }
-            catch (Exception) { return "Could not check the game files (no connection)."; }
+            var fetch = _listFetch ?? Task.Run(() => Fetch(GameManifest.FileName));
+            _listFetch = null;   // used once: a later check (Update, Download) fetches a fresh list
+            try { list = GameManifest.Read(await fetch, FusionMP.Updater.PublicKey.Pem); }
+            catch (Exception ex) { return "Could not check the game files: " + Downloader.Explain(ex) + "."; }
             if (list == null) return "Could not check the game files (the list could not be trusted).";
             var progress = new Progress<(int, int)>(p => _status.Text = $"Checking the game files... {p.Item1 * 100 / Math.Max(1, p.Item2)}%");
             // Remembered hashes: an unchanged game is not read again (cold, with Windows Defender scanning each file, the
@@ -148,12 +192,17 @@ namespace FusionMP.Launcher
             _choose.Click += (_, _) => Choose();
             // Closing in the middle of an install would leave gigabytes half unpacked.
             FormClosing += (_, e) => { if (_busy && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; _status.Text = "Please wait until this finishes."; } };
-            // The launcher next to (or inside) a game folder needs no setting up.
-            _game = Find42(args.FirstOrDefault(a => !a.StartsWith("--"))) ?? Find42(Saved()) ?? Find42(AppContext.BaseDirectory);
+            // The launcher next to (or inside) a game folder needs no setting up, and that game wins over a remembered one
+            // (an old folder.txt used to point a fresh install's launcher at another game).
+            _game = Find42(args.FirstOrDefault(a => !a.StartsWith("--"))) ?? Find42(AppContext.BaseDirectory) ?? Find42(Saved());
+            SweepOldTemp();
             Show("");
             // A look at the game files when the launcher opens (quietly: nothing blocks).
             Shown += async (_, _) =>
             {
+                // The game-file list downloads while the launcher's own update is checked (perf 2026-12-10: the two fetches
+                // ran one after the other; offline each waited its 8 s timeout). Same list, same checks, same order of results.
+                if (_game != null) _listFetch = Task.Run(() => Fetch(GameManifest.FileName));
                 if (await UpdateLauncher()) return;   // a newer launcher took over
                 if (_game == null || _busy) return;
                 Busy(true);
@@ -224,7 +273,7 @@ namespace FusionMP.Launcher
             string target = folder.SelectedPath, file = zip.FileName;
             Busy(true);
             var progress = new Progress<int>(p => _status.Text = $"Installing... {p}%");
-            string? error = await Task.Run(() => GameInstall.Install(file, target, p => ((IProgress<int>)progress).Report(p)));
+            string? error = await Task.Run(() => GameInstall.Install(file, target, p => ((IProgress<int>)progress).Report(p), "FusionMP-4.2.txt"));
             Busy(false);
             if (error != null) { Show(error); return; }
             if (Find42(target) == null) { Show("That zip is not the 4.2 game."); return; }
@@ -237,26 +286,45 @@ namespace FusionMP.Launcher
         const string FusionPlusZip = "https://github.com/Hubtech280/PlantsPlus/releases/download/v1.5.1/PvZFusionPlus-1.5.1.zip";
         const string CustomizeLibZip = "https://github.com/Hubtech280/CustomizeLib.Melonloader/releases/download/v4.2.0-ml.1/CustomizeLib.MelonLoader-4.2.0-ml.1.zip";
 
+        /// <summary>A download with its progress on the status line. Several pieces at once, a cut connection carries on where it
+        /// stopped, and an unfinished file (with its .progress file) is continued by the next try (launcher work 2026-12-18:
+        /// one connection, no retry and a restart from 0 made big downloads slow and fragile).</summary>
         static async Task DownloadFile(string url, string path, Action<string> say)
         {
-            using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("FusionMP-Launcher");
-            // No data for a minute means the connection is dead: give up instead of hanging for ever.
-            using var stall = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, stall.Token);
-            response.EnsureSuccessStatusCode();
-            long total = response.Content.Headers.ContentLength ?? 0, got = 0, shown = -1;
-            await using var input = await response.Content.ReadAsStreamAsync(stall.Token);
-            await using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, true);
-            var buffer = new byte[1 << 16]; int n;
-            while ((n = await input.ReadAsync(buffer, 0, buffer.Length, stall.Token)) > 0)
+            var ui = SynchronizationContext.Current;
+            var clock = Stopwatch.StartNew();
+            long shown = -1, startedAt = -1;
+            await new Downloader().ToFile(url, path, (got, total) =>
             {
-                stall.CancelAfter(TimeSpan.FromSeconds(60));
-                await output.WriteAsync(buffer, 0, n);
-                got += n;
-                if (got >> 20 != shown) { shown = got >> 20; say(total > 0 ? $"{got * 100 / total}% ({shown} of {total >> 20} MB)" : $"{shown} MB"); }
+                long mb = got >> 20;
+                if (Interlocked.Exchange(ref shown, mb) == mb) return;
+                Interlocked.CompareExchange(ref startedAt, got, -1);   // bytes already there from an earlier try
+                double seconds = clock.Elapsed.TotalSeconds;
+                double speed = seconds > 1 ? (got - Interlocked.Read(ref startedAt)) / seconds / (1 << 20) : 0;
+                string text = (total > 0 ? $"{got * 100 / total}% ({mb} of {total >> 20} MB)" : $"{mb} MB") + (speed > 0 ? $", {speed:0.0} MB/s" : "");
+                if (ui != null) ui.Post(_ => say(text), null); else say(text);
+            });
+        }
+
+        /// <summary>Where a download waits until it is complete: in the folder it is meant for (one drive, so the space check
+        /// covers it), named after its address, so the next try of the same file continues it.</summary>
+        static string PartialFile(string folder, string url)
+            => Path.Combine(folder, ".fusionmp-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(url))).Substring(0, 12) + ".download");
+
+        static void DeletePartial(string file)
+        {
+            foreach (var f in new[] { file, Downloader.ProgressFile(file), Downloader.ProgressFile(file) + ".tmp" }) { try { if (File.Exists(f)) File.Delete(f); } catch (Exception) { } }
+        }
+
+        /// <summary>Earlier launchers left their downloads in the temp folder when they were stopped: those are removed.</summary>
+        static void SweepOldTemp()
+        {
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(Path.GetTempPath(), "fusionmp-*"))
+                    try { if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddHours(-6)) File.Delete(f); } catch (Exception) { }
             }
-            if (total > 0 && got != total) throw new IOException("the download was cut short");
+            catch (Exception) { }
         }
 
         /// <summary>Puts one file of an author's zip into Mods, if it is exactly the file the signed list expects.</summary>
@@ -265,24 +333,36 @@ namespace FusionMP.Launcher
             string key = "Mods/" + name;
             string dest = Path.Combine(root, "Game Files", "Mods", name);
             if (!list.Files.TryGetValue(key, out var want)) return "The signed list does not name " + name + ".";
-            string temp = Path.Combine(Path.GetTempPath(), "fusionmp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            // Beside the game (same drive as the space it needs), continued by the next try if it is cut off.
+            string temp = PartialFile(root, url), unpacked = dest + ".new";
+            bool keep = false;
             try
             {
-                if (File.Exists(dest) && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(dest))) == want) return null;
-                await DownloadFile(url, temp + ".zip", s => _status.Text = "Downloading " + name + " from its authors... " + s);
-                using var zip = System.IO.Compression.ZipFile.OpenRead(temp + ".zip");
-                var e = zip.Entries.FirstOrDefault(x => x.FullName.Replace('\\', '/').Equals(entry, StringComparison.OrdinalIgnoreCase));
-                if (e == null) return name + " was not in the authors' download.";
-                System.IO.Compression.ZipFileExtensions.ExtractToFile(e, temp + ".file", true);
-                zip.Dispose();
-                if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(temp + ".file"))) != want)
+                if (File.Exists(dest) && await Task.Run(() => Sha256OfFile(dest)) == want) return null;
+                try { await DownloadFile(url, temp, s => _status.Text = "Downloading " + name + " from its authors... " + s); }
+                catch (Exception ex) { keep = true; return "Could not get " + name + ": " + Downloader.Explain(ex) + ". Try again to continue the download."; }
+                _status.Text = "Checking " + name + "...";
+                string? bad = await Task.Run(() =>
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(temp);
+                    var e = zip.Entries.FirstOrDefault(x => x.FullName.Replace('\\', '/').Equals(entry, StringComparison.OrdinalIgnoreCase));
+                    if (e == null) return name + " was not in the authors' download.";
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    System.IO.Compression.ZipFileExtensions.ExtractToFile(e, unpacked, true);
+                    return null;
+                });
+                if (bad != null) return bad;
+                if (await Task.Run(() => Sha256OfFile(unpacked)) != want)
                     return name + " from the authors is not the version this game was made for, so it was not installed.";
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(temp + ".file", dest, true);
+                File.Move(unpacked, dest, true);
                 return null;
             }
-            catch (Exception ex) { return "Could not get " + name + ": " + ex.Message; }
-            finally { foreach (var f in new[] { temp + ".zip", temp + ".file" }) { try { if (File.Exists(f)) File.Delete(f); } catch (Exception) { } } }
+            catch (Exception ex) { return "Could not get " + name + ": " + Downloader.Explain(ex); }
+            finally
+            {
+                if (!keep) DeletePartial(temp);
+                try { if (File.Exists(unpacked)) File.Delete(unpacked); } catch (Exception) { }
+            }
         }
 
         /// <summary>Installs Fusion+ and CustomizeLib from their authors (skipped when already right). Says what happened.</summary>
@@ -291,7 +371,7 @@ namespace FusionMP.Launcher
             if (_game == null) return "";
             GameManifest? list;
             try { list = GameManifest.Read(await Task.Run(() => Fetch(GameManifest.FileName)), FusionMP.Updater.PublicKey.Pem); }
-            catch (Exception) { return "Could not get Fusion+: no connection."; }
+            catch (Exception ex) { return "Could not get Fusion+: " + Downloader.Explain(ex) + "."; }
             if (list == null) return "Could not get Fusion+: the signed list could not be trusted.";
             string? first = await TakeFromAuthor("CustomizeLib.MelonLoader.dll", CustomizeLibZip, "CustomizeLib.MelonLoader.dll", list, _game);
             string? second = await TakeFromAuthor("PvZFusionPlus.dll", FusionPlusZip, "Mods/PvZFusionPlus.dll", list, _game);
@@ -317,7 +397,7 @@ namespace FusionMP.Launcher
         // The game and its loader come straight from their authors too, each pinned by its SHA-256 (so a changed or replaced
         // file is refused). Nothing of the game is hosted by this project.
         const string GameUrl = "https://github.com/Tproplay/Pvz-Fusion-Translation-Lite/releases/download/v4.2/PvZ-Fusion-4.2-English-PC.zip";
-        const string GameSha = "3C6374B715A7C75F2C8C430732207226FD10AD5727716DCD065E3A98251827A6";
+        const string GameSha = "2191F7E652B25F932C4B3491A1A111679FB2C7C4DDB2740ACED0D276D98780DF";   // the author's re-upload of 2026-12-14 (the first one is gone)
         const string LoaderUrl = "https://github.com/LavaGang/MelonLoader/releases/download/v0.7.3/MelonLoader.x64.zip";
         const string LoaderSha = "5B2B2F3D1CD42B59EC886C5BDC2663EDAE87A0097A4F4A8F58C0965A99DDA416";
 
@@ -329,32 +409,48 @@ namespace FusionMP.Launcher
         }
 
         /// <summary>One pinned download, unpacked into the game folder. Null when done, else what to tell the player.</summary>
-        async Task<string?> TakePinned(string what, string url, string sha, string into)
+        /// <summary>One pinned download, unpacked into the game folder. The download waits in <paramref name="stage"/> (the
+        /// player's chosen folder): a cut-off download stays there and the next try continues it. Null when done.</summary>
+        async Task<string?> TakePinned(string what, string url, string sha, string into, string stage)
         {
-            string temp = Path.Combine(Path.GetTempPath(), "fusionmp-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+            string temp = PartialFile(stage, url);
+            bool keep = false;
             try
             {
-                await DownloadFile(url, temp, s => _status.Text = "Downloading " + what + "... " + s);
+                try { await DownloadFile(url, temp, s => _status.Text = "Downloading " + what + "... " + s); }
+                catch (Exception ex) { keep = true; return "Could not download " + what + ": " + Downloader.Explain(ex) + ". Press \"Download the game\" again and choose the same folder to continue."; }
                 _status.Text = "Checking " + what + "...";
                 if (!string.Equals(await Task.Run(() => Sha256OfFile(temp)), sha, StringComparison.OrdinalIgnoreCase))
                     return "The download of " + what + " is not the file this launcher expects, so nothing was installed.";
                 var progress = new Progress<int>(p => _status.Text = $"Unpacking {what}... {p}%");
                 return await Task.Run(() => GameInstall.ExtractSafe(temp, into, p => ((IProgress<int>)progress).Report(p)));
             }
-            catch (Exception ex) { return "Could not download " + what + ": " + ex.Message; }
-            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { } }
+            catch (Exception ex) { return "Could not download " + what + ": " + Downloader.Explain(ex); }
+            finally { if (!keep) DeletePartial(temp); }
+        }
+
+        /// <summary>A folder that holds nothing but this launcher's own unfinished downloads (a try to continue).</summary>
+        /// A launcher closed in the middle also leaves the "Game Files" it had begun to fill; with one of its downloads beside
+        /// it, that folder is this launcher's own and is emptied before the next try.
+        static bool OnlyPartials(string folder)
+        {
+            var entries = Directory.EnumerateFileSystemEntries(folder).ToList();
+            bool ours(string e) => Path.GetFileName(e).StartsWith(".fusionmp-", StringComparison.Ordinal) && File.Exists(e);
+            return entries.All(e => ours(e) || (Directory.Exists(e) && Path.GetFileName(e) == "Game Files" && entries.Any(ours)));
         }
 
         async Task Download()
         {
-            using var folder = new FolderBrowserDialog { Description = "Choose a new or empty folder for the game (about 2.5 GB)", UseDescriptionForTitle = true };
+            using var folder = new FolderBrowserDialog { Description = "Choose a new or empty folder for the game (about " + InstallSizeText + ")", UseDescriptionForTitle = true };
             if (folder.ShowDialog(this) != DialogResult.OK) return;
             string target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder.SelectedPath));
             if (Path.GetDirectoryName(target) == null) { Show("Choose a folder, not a whole drive."); return; }
-            if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any()) { Show("That folder already has files in it. Choose a new or empty folder."); return; }
+            // An earlier cut-off download in that folder is continued, not refused.
+            if (Directory.Exists(target) && !OnlyPartials(target)) { Show("That folder already has files in it. Choose a new or empty folder."); return; }
             try
             {
-                if (new DriveInfo(Path.GetPathRoot(target)!).AvailableFreeSpace < 3L * 1024 * 1024 * 1024) { Show("Not enough free disk space (about 3 GB are needed)."); return; }
+                // The downloads wait in the same folder, so this one drive holds everything (the game's zip, then the game).
+                if (new DriveInfo(Path.GetPathRoot(target)!).AvailableFreeSpace < 3L * 1024 * 1024 * 1024) { Show("Not enough free disk space on that drive (about 3 GB are needed)."); return; }
             }
             catch (Exception) { }
             // Before anything is downloaded: can this folder be written to at all?
@@ -365,9 +461,11 @@ namespace FusionMP.Launcher
             string? error = null;
             try
             {
+                // Left over by this launcher when it was closed in the middle (OnlyPartials allowed it): start it clean.
+                if (Directory.Exists(gameDir)) Directory.Delete(gameDir, true);
                 Directory.CreateDirectory(gameDir);
-                error = await TakePinned("the game (English 4.2 by Tproplay)", GameUrl, GameSha, gameDir)
-                    ?? await TakePinned("MelonLoader", LoaderUrl, LoaderSha, gameDir);
+                error = await TakePinned("the game (English 4.2 by Tproplay)", GameUrl, GameSha, gameDir, target)
+                    ?? await TakePinned("MelonLoader", LoaderUrl, LoaderSha, gameDir, target);
                 if (error == null && !File.Exists(Path.Combine(gameDir, "PlantsVsZombiesRH.exe"))) error = "The download is not the game this launcher expects.";
                 if (error == null) File.WriteAllText(Path.Combine(gameDir, "FusionMP-4.2.txt"), "The 4.2 co-op game (the 4.2 launcher looks for this file).");
             }
@@ -451,25 +549,30 @@ namespace FusionMP.Launcher
             catch (Exception) { return false; }
         }
 
+        /// <summary>A file of the update release (called on worker threads). The small signed lists get 20 s in all; the mod
+        /// and the Floating Pot get 10 minutes while they keep arriving (whole-download caps of 90 s and 8 s failed on slow
+        /// connections, 2026-12-18), with cut connections tried again.</summary>
         static byte[] Fetch(string name)
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(name == Mod.Dll ? 90 : 8), MaxResponseContentBufferSize = 32 * 1024 * 1024 };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("FusionMP-Launcher");
             // As the updater plugin: a test may point elsewhere, and whatever answers must carry the owner's signature.
             string from = Environment.GetEnvironmentVariable("FUSIONMP_UPDATE_URL") ?? Releases;
-            return http.GetByteArrayAsync(from + name).GetAwaiter().GetResult();
+            bool small = name.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+            return Task.Run(() => new Downloader().ToBytes(from + name, small ? GameManifest.MaxBytes : 32 * 1024 * 1024, TimeSpan.FromSeconds(small ? 20 : 600))).GetAwaiter().GetResult();
         }
+
+        /// <summary>What a download takes on the disk once installed (the game, its loader, Fusion+ and the files the game makes on its first start).</summary>
+        const string InstallSizeText = "1.5 GB";
 
         /// <summary>The game itself, with the loader's console (4.2: hiding it breaks Fusion+'s card button). (The start script's ModUpdateUtil did not start it on
         /// the owner's PC, 2026-12-05; the game's exe did.)</summary>
         async void Play()
         {
             if (_game == null) return;
-            if (GameRunning()) { Show("The game is already running."); return; }
-            if (_check is { Safe: false } && MessageBox.Show(this, "Some game files are not the originals (see the last warning). Play anyway?", "Game files",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            try
+            try   // async void: anything thrown here would close the launcher
             {
+                if (GameRunning()) { Show("The game is already running."); return; }
+                if (_check is { Safe: false } && MessageBox.Show(this, "Some game files are not the originals (see the last warning). Play anyway?", "Game files",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 string exe = Path.Combine(_game, "Game Files", "PlantsVsZombiesRH.exe");
                 // The loader's console is hidden from the mod version that can cope with that: a stray click that selects text in
                 // the visible console freezes the whole game (found 2026-12-05). An older mod would lose Fusion+'s card button.

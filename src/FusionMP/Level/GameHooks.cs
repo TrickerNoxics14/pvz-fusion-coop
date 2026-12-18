@@ -153,6 +153,7 @@ namespace FusionMP.Level
             _allFusionsEarly = !later || Prefs.AllFusions;
             if (_allFusionsEarly) FusionMP.Play.AllFusions.Apply(h, name => _optionalFailed.Add(name));
             FusionMP.Compat.FusionPlusReload.Apply(h);
+            FusionMP.Compat.CustomTabPages.Apply(h);
             FusionMP.Compat.BundleCache.Apply(h);
             FusionMP.Compat.ConsoleGuard.Apply(h);
         }
@@ -161,9 +162,10 @@ namespace FusionMP.Level
         [MethodImpl(MethodImplOptions.NoInlining)]
         static IEnumerable<bool> BehaviourSteps(HarmonyLib.Harmony h)
         {
-            Required1(h, typeof(Il2Cpp.UIMgr), "EnterGame", null, "level enter", nameof(EnterGamePre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.UIMgr), "EnterGame", null, "level enter", nameof(EnterGamePre), nameof(EnterGamePost)); yield return true;
             Required1(h, typeof(Il2Cpp.InitZombieList), "InitZombie", null, "wave list", null, nameof(InitZombiePost)); yield return true;
             Required1(h, typeof(Il2Cpp.InitBoard), "InitZombieFromList", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
+            Required1(h, typeof(Il2Cpp.InitBoard._InitZombieFromList_d__31), "MoveNext", null, "shared seed: each preview zombie", nameof(PreviewStepPre), null, nameof(PreviewStepFinal)); yield return true;
             Required1(h, typeof(Il2Cpp.Board), "SetGrave", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
             Required1(h, typeof(Il2Cpp.Board), "SetFreezedPlant", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
             Required1(h, typeof(Il2Cpp.ScaryPotManager), "SetPots", null, "shared seed", nameof(SeedPre), null, nameof(SeedFinal)); yield return true;
@@ -174,27 +176,64 @@ namespace FusionMP.Level
             Required1(h, typeof(Il2Cpp.UIMgr), "BackToMenu", null, "level end", null, nameof(BackToMenuPost)); yield return true;
             Required1(h, typeof(Il2Cpp.UIMgr), "EnterLoseMenu", null, "level end", null, nameof(LoseMenuPost)); yield return true;
             Required1(h, typeof(Il2Cpp.PrizeMgr), "Clicked", null, "level won", nameof(PrizePre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.PrizeMgr), "GoBack", null, "award screen", null, nameof(AwardScreenPost)); yield return true;
             // Joiner (Task 9): no own pre-select, View Lawn off while ready, and a frozen lawn after Let's Rock.
             Required1(h, typeof(Il2Cpp.InitBoard), "PreSelectCard", null, "joiner pre-select", nameof(PreSelectPre), null); yield return true;
             Required1(h, typeof(Il2Cpp.InitBoard), "LookLawn", null, "joiner view lawn", nameof(LookLawnPre), null); yield return true;
-            Required1(h, typeof(Il2Cpp.Board), "Update", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            // A friend's replay of a burnt zombie (SetCarred) would count the host's burn in the friend's own adventure
+            // missions (review 2026-12-10): skipped inside that replay only. Optional: without it the count is as before.
+            foreach (var args in new[] { new[] { typeof(Il2Cpp.AdvantureLevel) }, new[] { typeof(Il2Cpp.AdvantureLevel), typeof(int) } })
+            {
+                const string missionName = "AdvantureMission.TryAddCount (friend burn replay)";
+                var mm = Lookup(typeof(Il2Cpp.AdvantureMission), "TryAddCount", args, missionName);
+                var hm = new HarmonyLib.HarmonyMethod(typeof(GameHooks).GetMethod(nameof(MissionCountPre), BindingFlags.Static | BindingFlags.NonPublic));
+                if (!Patches.TryPatch(h, mm, missionName, hm, null)) _optionalFailed.Add(missionName);
+            }
+            yield return true;
+            // The opening pan's camera move is the second sync point (optional: without it only the release is synced).
+            {
+                const string moveName = "InitBoard.RightMoveCamera (pan move)";
+                var mm = Lookup(typeof(Il2Cpp.InitBoard), "RightMoveCamera", null, moveName);
+                var hm = new HarmonyLib.HarmonyMethod(typeof(GameHooks).GetMethod(nameof(RightMovePre), BindingFlags.Static | BindingFlags.NonPublic));
+                if (!Patches.TryPatch(h, mm, moveName, hm, null)) _optionalFailed.Add(moveName);
+            }
+            yield return true;
+            // The host's own Zuma and Parallel Spacetime (no board): optional, friends are told "playing alone" (goal 13).
+            {
+                const string zName = "UIMgr.EnterZuma (host menu)", sName = "MainMenu.ToNewPvz (host menu)";
+                var zm = Lookup(typeof(Il2Cpp.UIMgr), "EnterZuma", null, zName);
+                var zh = new HarmonyLib.HarmonyMethod(typeof(GameHooks).GetMethod(nameof(ZumaPost), BindingFlags.Static | BindingFlags.NonPublic));
+                if (!Patches.TryPatch(h, zm, zName, null, zh)) _optionalFailed.Add(zName);
+                var sm = Lookup(typeof(Il2Cpp.MainMenu), "ToNewPvz", null, sName);
+                var sh = new HarmonyLib.HarmonyMethod(typeof(GameHooks).GetMethod(nameof(SpacetimePost), BindingFlags.Static | BindingFlags.NonPublic));
+                if (!Patches.TryPatch(h, sm, sName, null, sh)) _optionalFailed.Add(sName);
+            }
+            yield return true;
+            Required1(h, typeof(Il2Cpp.Board), "Update", null, "joiner frozen", nameof(BoardFrozenPre), null); yield return true;
             Required1(h, typeof(Il2Cpp.Mouse), "Update", null, "joiner frozen", nameof(MouseFrozenPre), null); yield return true;
-            Required1(h, typeof(Il2Cpp.InGameUI), "PauseGame", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
+            Required1(h, typeof(Il2Cpp.InGameUI), "PauseGame", null, "joiner frozen", nameof(PauseGamePre), null); yield return true;
             Required1(h, typeof(Il2Cpp.InGameBtn), "SpeedTrigger", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
             Required1(h, typeof(Il2Cpp.SlowTrigger), "TriggerSlow", null, "joiner frozen", nameof(FrozenPre), null); yield return true;
             // Stage 3a: the host's mirror capture (spawn and remove hooks).
             foreach (var step in FusionMP.Mirror.HostCapture.Steps(h, name => { _required.Add(name); _failed.Add(name); })) yield return step;
-            foreach (var step in FusionMP.Mirror.HostVisuals.Steps(h, name => { _required.Add(name); _failed.Add(name); })) yield return step;
+            foreach (var step in FusionMP.Mirror.HostVisuals.Steps(h, name => { _required.Add(name); _failed.Add(name); }, name => _optionalFailed.Add(name))) yield return step;
+            // Effect sync: whose sound it is (a player's own clicks and menus, or the lawn's). Optional: without it the host
+            // sends every level sound and friends play their own too.
+            foreach (var step in FusionMP.Mirror.SoundScope.Steps(h, name => _optionalFailed.Add(name))) yield return step;
             // Stage 3b: the friend's clicks become requests. A failure here only keeps friends watching (FriendPlay.HooksOk),
             // so it is logged, not a reason to refuse a session.
             foreach (var step in FusionMP.Play.FriendPlay.Steps(h, name => _optionalFailed.Add(name))) yield return step;
             FusionMP.Play.HostBelt.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.FriendBelt.Apply(h, name => _optionalFailed.Add(name)); yield return true;
             if (!_allFusionsEarly) { FusionMP.Play.AllFusions.Apply(h, name => _optionalFailed.Add(name)); yield return true; }
             GiftShare.Apply(h, name => _optionalFailed.Add(name)); yield return true;
             PlantPool.Apply(h, name => _optionalFailed.Add(name)); yield return true;
             FusionMP.Play.PuzzleLine.Apply(h, name => _optionalFailed.Add(name)); yield return true;
             FusionMP.Play.VoteUi.Apply(h, name => _optionalFailed.Add(name)); yield return true;
             FusionMP.Play.ScratchUi.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.GuestPauseMenu.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            FusionMP.Play.HostPauseShare.Apply(h, name => _optionalFailed.Add(name)); yield return true;
+            EndingShow.Apply(h, name => _optionalFailed.Add(name)); yield return true;
         }
 
         static void Guard(string where, Action a)
@@ -202,13 +241,51 @@ namespace FusionMP.Level
             try { a(); } catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, where + ": " + ex); }
         }
 
-        static void EnterGamePre(Il2Cpp.LevelType levelType, int levelNumber) => Guard("EnterGame hook", () => HostDriver.OnEnterGame((int)levelType, levelNumber));
+        static void EnterGamePre(Il2Cpp.LevelType levelType, int levelNumber) => Guard("EnterGame hook", () => { GameCalls.ForgetPreviewStream(); HostDriver.OnEnterGame((int)levelType, levelNumber); });
+        static void EnterGamePost() => Guard("EnterGame post hook", () => HostDriver.OnEnteredGame());
         static void InitZombiePost() => Guard("InitZombie hook", () => { HostDriver.OnInitZombie(); JoinDriver.OnInitZombie(); });
 
+        /// <summary>The game's opening camera move starts (and LookLawn's later ones: only the first after a held release counts, the drivers decide).</summary>
+        static void RightMovePre() => Guard("camera move hook", () => { HostDriver.OnCameraMove(); JoinDriver.OnCameraMove(); });
         static bool PreSelectPre() { try { return JoinDriver.AllowPreSelectCard(); } catch { return true; } }
         static bool LookLawnPre() { try { return JoinDriver.AllowLookLawn(); } catch { return true; } }
         /// <summary>A friend's board, mouse, pause and speed stay off while frozen and while its level is being torn down (review 3a).</summary>
         static bool FrozenPre() => !(JoinDriver.Frozen || (JoinerTeardownPending && Net.Join != null));
+
+        /// <summary>
+        /// A friend's Board.Update is off while it mirrors (FrozenPre). In 4.2 that update also drives the effects' clock
+        /// (Board.Update -> BoardEntity.Tick -> ParticleManager.Tick), so a friend's finished effects were never put back in the
+        /// game's pool: they piled up (6 players, 30 s: 350 against the host's 4) and the looping ones ("Fire") stayed on
+        /// screen (2026-12-10). The particle clock alone runs here instead, with the frame's time: ParticleManager.Tick only
+        /// advances effect timers, fades, scales and releases or destroys effects (no lawn object is touched).
+        /// </summary>
+        static bool BoardFrozenPre()
+        {
+            if (FrozenPre()) return true;
+            try
+            {
+                var pm = Il2Cpp.ParticleManager.Instance;
+                // The frame time Board.Update gives BoardEntity.Tick: unscaled in a walnut Tetris level while time runs (review).
+                float dt = Il2CppWalnutTetris.WalnutTetrisLevel.IsLevel && UnityEngine.Time.timeScale > 0f ? UnityEngine.Time.unscaledDeltaTime : UnityEngine.Time.deltaTime;
+                if (pm != null && !JoinerTeardownPending) pm.Tick(dt);
+            }
+            catch (Exception ex) { if (_particleTickErrors++ < 5) MpLog.I.Warn(LogCat.STATE, "friend effects clock: " + ex.Message); }
+            return false;
+        }
+        static int _particleTickErrors;
+        static bool MissionCountPre() => !FusionMP.Mirror.FriendMirror.InBurnReplay;
+        /// <summary>As <see cref="FrozenPre"/>, but a friend's pause menu may open for the host's (GuestPauseMenu).</summary>
+        static bool PauseGamePre()
+        {
+            try
+            {
+                if (FusionMP.Play.GuestPauseMenu.AllowPauseGame()) return true;
+                // A friend's MENU or Esc is a request to the host, never a menu of its own.
+                if (FusionMP.Play.GuestPauseMenu.Guest) { FusionMP.Play.GuestPauseMenu.OnPausePressed(); return false; }
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "PauseGame hook: " + ex); }
+            return FrozenPre();
+        }
         /// <summary>Stage 3b: a friend's mouse works in a started level where friend play is on (its lawn clicks become
         /// requests); still off before that, while frozen without friend play, and during teardown.</summary>
         static bool MouseFrozenPre() => !((JoinDriver.Frozen && !FusionMP.Play.FriendPlay.Active) || (JoinerTeardownPending && Net.Join != null));
@@ -222,11 +299,17 @@ namespace FusionMP.Level
             return unchecked(s.Value * 31 + salt);
         }
 
+        static void PreviewStepPre() { try { GameCalls.PreviewStepBegin(SeedFor(PreviewMethod)); } catch { } }
+        static readonly MethodBase PreviewMethod = AccessTools.Method(typeof(Il2Cpp.InitBoard), "InitZombieFromList");
+        /// <summary>A finalizer: the game's random is given back even when the step throws.</summary>
+        static Exception? PreviewStepFinal(Exception? __exception) { try { GameCalls.PreviewStepEnd(); } catch { } return __exception; }
+
         static void SeedPre(MethodBase __originalMethod)
-            => Guard("seed hook", () => { var s = SeedFor(__originalMethod); if (s != null) { GameCalls.SeedRandom(s.Value); MpLog.I.Debug(LogCat.LEVEL, $"seeded {__originalMethod.Name} with {s}"); } });
+            => Guard("seed hook", () => { if (__originalMethod.Name == "InitZombieFromList") GameCalls.ForgetPreviewStream(); var s = SeedFor(__originalMethod); if (s != null) { GameCalls.SeedRandom(s.Value); MpLog.I.Debug(LogCat.LEVEL, $"seeded {__originalMethod.Name} with {s}"); } });
         /// <summary>A finalizer runs even when the game's call throws, so Unity's random is always given back.</summary>
         static Exception? SeedFinal(MethodBase __originalMethod, Exception? __exception)
         {
+            if (__originalMethod.Name == "InitZombieFromList") { try { GameCalls.KeepPreviewStream(); } catch { } }
             try { GameCalls.FingerprintRandom(__originalMethod.Name); } catch { }
             try { GameCalls.RestoreRandom(); } catch { }
             return __exception;
@@ -262,9 +345,12 @@ namespace FusionMP.Level
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "RemoveCardFromBank hook: " + ex); return true; }
         }
 
+        static void ZumaPost() => Guard("EnterZuma hook", () => HostDriver.OnHostMenu(FusionMP.Core.Session.MenuSoloKind.Zuma));
+        static void SpacetimePost() => Guard("ToNewPvz hook", () => HostDriver.OnHostMenu(FusionMP.Core.Session.MenuSoloKind.Spacetime));
         static void MainMenuPost() => Guard("EnterMainMenu hook", () => HostDriver.OnLeftLevel("EnterMainMenu", FusionMP.Core.Level.LevelEndReason.Left));
         static void BackToMenuPost() => Guard("BackToMenu hook", () => HostDriver.OnLeftLevel("BackToMenu", FusionMP.Core.Level.LevelEndReason.Left));
-        static void LoseMenuPost() => Guard("EnterLoseMenu hook", () => HostDriver.OnLeftLevel("EnterLoseMenu", FusionMP.Core.Level.LevelEndReason.Lost));
+        static void LoseMenuPost(string reason) => Guard("EnterLoseMenu hook", () => HostDriver.OnLose(reason));
+        static void AwardScreenPost(Il2Cpp.PrizeMgr __instance) => Guard("PrizeMgr.GoBack hook", () => HostDriver.OnAwardScreen(__instance != null && __instance.fake));
         static void PrizePre(Il2Cpp.PrizeMgr __instance) => Guard("PrizeMgr hook", () => HostDriver.OnPrizeClicked(__instance != null && __instance.fake));
 
         // ---------------------------------------------------------------- joiner save blocks (Task 7, research 5.3)
@@ -305,20 +391,20 @@ namespace FusionMP.Level
         public static bool AllSavesBlocked;
 
         /// <summary>A save of this game's player data was refused and none has gone through since.</summary>
-        public static bool UnsavedChanges;
+        public static bool UnsavedChanges => FusionMP.Core.Progress.FriendLedger.Dirty;
 
         static bool JoinerSaveBlock(MethodBase __originalMethod)
         {
             try
             {
                 if (AllSavesBlocked) { MpLog.I.Warn(LogCat.LEVEL, $"save blocked after a failed catch-up: {__originalMethod.Name}"); return false; }
-                if (CatchUpApply.Saving && __originalMethod.Name == "SavePlayerData") return true;
+                if ((CatchUpApply.Saving || FriendSave.Saving) && __originalMethod.Name == "SavePlayerData") return true;
                 if (!BlockJoinerSaves || RewardApply.Saving && __originalMethod.Name == "SavePlayerData")
                 {
-                    if (__originalMethod.Name == "SavePlayerData") UnsavedChanges = false;
+                    if (__originalMethod.Name == "SavePlayerData") FusionMP.Core.Progress.FriendLedger.Clear();
                     return true;
                 }
-                if (__originalMethod.Name == "SavePlayerData") UnsavedChanges = true;
+                if (__originalMethod.Name == "SavePlayerData") FriendSave.Capture();
                 int n = System.Threading.Interlocked.Increment(ref _saveBlocks);
                 MpLog.I.Warn(LogCat.LEVEL, $"joiner: blocked {__originalMethod.DeclaringType?.Name}.{__originalMethod.Name} (#{n}) {GameCalls.Brief()}\n  "
                     + string.Join(" | ", Environment.StackTrace.Split('\n').Skip(2).Take(8).Select(s => s.Trim())));

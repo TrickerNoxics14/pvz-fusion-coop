@@ -21,14 +21,15 @@ namespace FusionMP.Core.Launch
             {
                 string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
                 if (File.Exists(Path.Combine(full, GameDir, Exe))) return full;
-                if (File.Exists(Path.Combine(full, Exe)) && Path.GetFileName(full) == GameDir) return Path.GetDirectoryName(full);
+                if (File.Exists(Path.Combine(full, Exe)) && string.Equals(Path.GetFileName(full), GameDir, StringComparison.OrdinalIgnoreCase)) return Path.GetDirectoryName(full);
                 return null;
             }
             catch (Exception) { return null; }
         }
 
-        /// <summary>Null when installed, else what to tell the player. Only into a new or empty folder.</summary>
-        public static string? Install(string zip, string target, Action<int>? percent = null)
+        /// <summary>Null when installed, else what to tell the player. Only into a new or empty folder. <paramref name="mustHave"/>: a file
+        /// the zip's "Game Files" must hold (the launcher's 4.2 marker), or null for any game zip.</summary>
+        public static string? Install(string zip, string target, Action<int>? percent = null, string? mustHave = null)
         {
             string staging = "";
             bool createdTarget = false;
@@ -44,6 +45,17 @@ namespace FusionMP.Core.Launch
                 if (game == null) return "That zip is not the game.";
                 string prefix = game.FullName.Replace('\\', '/');
                 prefix = prefix.Substring(0, prefix.Length - marker.Length);
+                // Only the co-op 4.2 game (its zip carries this file): checked before a gigabyte is unpacked, not after.
+                if (mustHave != null && !a.Entries.Any(e => e.FullName.Replace('\\', '/').Equals(prefix + GameDir + "/" + mustHave, StringComparison.OrdinalIgnoreCase)))
+                    return "That zip is not the 4.2 co-op game.";
+                // Room for the unpacked game (and a little to spare), before anything is written.
+                long need = a.Entries.Sum(e => e.Length) + 200L * 1024 * 1024;
+                try
+                {
+                    var drive = new DriveInfo(Path.GetPathRoot(target)!);
+                    if (drive.AvailableFreeSpace < need) return $"Not enough free disk space on that drive (about {Math.Ceiling(need / (1024.0 * 1024 * 1024) * 10) / 10:0.0} GB are needed).";
+                }
+                catch (ArgumentException) { }   // a network path: no check
 
                 // Straight into the folder the player chose: deleting or renaming that folder is refused on protected ones (Desktop,
                 // OneDrive), and a "staging" folder next to it needs the same rights. What goes wrong is cleaned out again below.

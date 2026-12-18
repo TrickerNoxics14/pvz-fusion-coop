@@ -31,7 +31,34 @@ namespace FloatingPot
             => Rules.FloatPotRule.FitsInPot(TypeMgr.IsWaterPlant(t), t == PlantType.LilyPad || t == PlantType.Tower_lilyPad);
         internal static MelonLogger.Instance Log = null!;
 
-        public override void OnInitializeMelon() => Log = LoggerInstance;
+        public override void OnInitializeMelon()
+        {
+            Log = LoggerInstance;
+            PrepareHooks();
+        }
+
+        /// <summary>
+        /// Compiles every hook of this mod now, at load. Seen 2026-12-11: the first Pot death in a game was inside the game's
+        /// Board.Start (a friend's copy, challenge 60 after a glove move in 59), and compiling DiePatch.Postfix right there
+        /// never finished, so the game froze; compiled at load, the same steps passed every time. Only the moment of
+        /// compiling changes, not what any hook does.
+        /// </summary>
+        static void PrepareHooks()
+        {
+            int done = 0;
+            foreach (var t in typeof(FloatingPotMod).Assembly.GetTypes())
+            {
+                if (t.GetCustomAttributes(typeof(HarmonyPatch), false).Length == 0) continue;
+                foreach (var m in t.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+                             | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+                {
+                    if (m.IsGenericMethodDefinition) continue;
+                    try { System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); done++; }
+                    catch (Exception ex) { Log.Warning($"Floating Pot: could not compile {t.Name}.{m.Name} at load: {ex.Message}"); }
+                }
+            }
+            Log.Msg($"Floating Pot: {done} hook method(s) compiled at load");
+        }
 
         /// <summary>Runs just before the game loads its resources, ahead of CustomizeLib's own LoadResources prefix that
         /// copies registered plants into the game (Unity objects made in OnInitializeMelon did not survive to that point).</summary>

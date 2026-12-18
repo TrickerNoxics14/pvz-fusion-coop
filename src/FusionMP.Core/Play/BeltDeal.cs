@@ -13,6 +13,12 @@ namespace FusionMP.Core.Play
         /// <summary>Dropped packets are numbered from here, belt cards below it.</summary>
         public const uint FirstDropId = 1_000_000;
         public static bool IsDropped(uint id) => id >= FirstDropId;
+        /// <summary>A conveyor belt card's number (not a lawn drop, not a packet).</summary>
+        public static bool IsBelt(uint id) => id != 0 && id < FirstDropId;
+
+        /// <summary>The card on the mouse (its number, 0 for a packet) is the card this plant request was for. A request without a
+        /// card number (a packet) matches only a packet.</summary>
+        public static bool SameCard(uint requested, uint onMouse) => requested == onMouse;
 
         public const int Cap = 13;   // the game's belt (ConveyManager.CardUpdate)
 
@@ -101,6 +107,25 @@ namespace FusionMP.Core.Play
         }
 
         public bool Use(byte player, uint id) => Shared ? _pool.RemoveAll(c => c.Id == id) > 0 : _cards.TryGetValue(player, out var l) && l.RemoveAll(c => c.Id == id) > 0;
+
+        /// <summary>A special card changed this card's plant on the host's belt (Chaos, Upgrade): the deal follows, so a friend's
+        /// request for it names the plant the card really has. False when there is no such card or it already is this plant.</summary>
+        public bool Retype(uint id, int type)
+        {
+            bool changed = false;
+            bool Fix(List<BeltCard> l)
+            {
+                for (int i = 0; i < l.Count; i++)
+                    if (l[i].Id == id) { if (l[i].Type == type) return false; l[i] = l[i] with { Type = type }; return true; }
+                return false;
+            }
+            changed |= Fix(_pool);
+            foreach (var l in _cards.Values) changed |= Fix(l);
+            return changed;
+        }
+
+        /// <summary>What a belt message would say about these cards: their numbers and plants (a retyped card is news).</summary>
+        public static string Signature(IEnumerable<BeltCard> cards) => string.Join(",", cards.Select(c => c.Id + ":" + c.Type));
 
         /// <summary>The card is gone from the game (the host used its own).</summary>
         public void Remove(uint id)

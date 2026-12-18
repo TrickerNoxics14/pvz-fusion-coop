@@ -59,7 +59,7 @@ namespace FusionMP.Core.Tests
             Check.True(rig.Host.TryStart().Start, "started");
             rig.Pump(() => a.Level.Phase == JoinPhase.Started, "Ann started");
             int share = Entry(rig, 1).Share;
-            a.Leave();
+            rig.Joiners.Remove(a); a.Dispose();   // a lost connection (no Bye) still waits
             rig.Pump(() => rig.Host.WaitingFor.Count == 1, "the host waits for Ann");
             Check.Equal("Ann", rig.Host.WaitingFor[0]);
 
@@ -86,7 +86,7 @@ namespace FusionMP.Core.Tests
             rig.Pump(() => b.Level.Ended != null, "Bob told the level goes on without him");
             Check.Equal(0, rig.Host.WaitingFor.Count);
             Check.True(rig.Host.Level!.State().Players.All(p => p.Id != 2), "Bob no longer in the level");
-            a.Leave();
+            rig.Joiners.Remove(a); a.Dispose();
             rig.Pump(() => rig.Host.WaitingFor.Count == 1, "waiting for Ann");
             rig.Host.ContinueWithout();
             Check.Equal(0, rig.Host.WaitingFor.Count);
@@ -121,7 +121,7 @@ namespace FusionMP.Core.Tests
             var b = LateReady(rig, "Bob");
             rig.Pump(() => b.Level.Phase == JoinPhase.Started, "Bob in");
             rig.Pump(() => a.Level.State != null && a.Level.State.Waiting == "", "nobody awaited");
-            b.Leave();
+            rig.Joiners.Remove(b); b.Dispose();
             rig.Pump(() => a.Level.State!.Waiting == UserText.WaitingFor("Bob"), "Ann sees the host wait for Bob");
             rig.Host.ContinueWithout();
             rig.Pump(() => a.Level.State!.Waiting == "", "cleared after Continue without");

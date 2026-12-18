@@ -43,6 +43,9 @@ namespace FusionMP.Level
         /// <summary>Every frame while a level runs (not on the card screen).</summary>
         public static void Frame(Core.Net.PickState? state, IReadOnlyList<PlayerEntry> roster, Transform parent)
         {
+            // The host's end screens close the lawn and its list with it (GoBack's Board.Die, the lose menu over the lawn): a
+            // friend shows the same screen without the list on top of it.
+            if (EndingShow.OnScreen != null) { Hide(); return; }
             if (Time.unscaledTime >= _next)
             {
                 _next = Time.unscaledTime + 0.25f;

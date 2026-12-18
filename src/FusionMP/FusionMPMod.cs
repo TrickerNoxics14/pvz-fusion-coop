@@ -109,6 +109,7 @@ namespace FusionMP
                 bool bare = testMode && Environment.GetEnvironmentVariable("FUSIONMP_BARE") == "1";
                 if (bare) MpLog.I.Warn(LogCat.PATCH, "BARE test copy: no multiplayer or probe hooks (save isolation only)");
                 FusionMP.Play.HostPointer.Init(HarmonyInstance);
+                TestMode.StarKeys.Install(HarmonyInstance);   // the Star Upgrades count follows the keyboard's minus and plus
                 // FUSIONMP_NOPROBE=1: multiplayer hooks on, test-only probe hooks off (only the injected click stays), so a
                 // run matches what players get.
                 bool noProbe = testMode && !bare && Environment.GetEnvironmentVariable("FUSIONMP_NOPROBE") == "1";
@@ -225,6 +226,8 @@ namespace FusionMP
             if (!_logReady) return;
             // After the animators of this frame (test copies only: the probe records nothing unless a bot started it).
             try { FusionMP.Mirror.AnimTrace.Frame(); } catch (Exception ex) { Err("AnimTrace.Frame", ex); }
+            try { FusionMP.TestMode.DrawnProbe.Frame(); } catch (Exception ex) { Err("DrawnProbe.Frame", ex); }
+            try { FusionMP.Mirror.FriendMirror.LateFrame(); } catch (Exception ex) { Err("FriendMirror.LateFrame", ex); }
         }
 
         public override void OnUpdate()
@@ -238,18 +241,24 @@ namespace FusionMP
             try { FusionMP.Level.GameCalls.Frame(); } catch (Exception ex) { Err("GameCalls.Frame", ex); }
             try { FusionMP.Level.HostDriver.Frame(); } catch (Exception ex) { Err("HostDriver.Frame", ex); }
             try { FusionMP.Play.HostPlay.Frame(); } catch (Exception ex) { Err("HostPlay.Frame", ex); }
+            try { FusionMP.Play.HostPauseShare.Frame(); } catch (Exception ex) { Err("HostPauseShare.Frame", ex); }
             try { FusionMP.Level.JoinDriver.Frame(); } catch (Exception ex) { Err("JoinDriver.Frame", ex); }
+            try { FusionMP.Level.FriendSave.Frame(); } catch (Exception ex) { Err("FriendSave.Frame", ex); }
             try { FusionMP.Level.LevelUi.Frame(); } catch (Exception ex) { Err("LevelUi.Frame", ex); }
             try { FusionMP.Compat.CustomCardPrices.Frame(); } catch (Exception ex) { Err("CustomCardPrices.Frame", ex); }
+            try { FusionMP.Compat.CardPages.Frame(); } catch (Exception ex) { Err("CardPages.Frame", ex); }
             try { FusionMP.Mirror.NewPvzWatch.Frame(); } catch (Exception ex) { Err("NewPvzWatch.Frame", ex); }
             try { FusionMP.Play.ScratchUi.Frame(); } catch (Exception ex) { Err("ScratchUi.Frame", ex); }
             try { FusionMP.Play.VoteUi.Frame(); } catch (Exception ex) { Err("VoteUi.Frame", ex); }
+            try { FusionMP.Mirror.SoundScope.Frame(); } catch (Exception ex) { Err("SoundScope.Frame", ex); }
             try { FusionMP.Mirror.HostCapture.Frame(); } catch (Exception ex) { Err("HostCapture.Frame", ex); }
             try { FusionMP.Mirror.FriendMirror.Frame(); } catch (Exception ex) { Err("FriendMirror.Frame", ex); }
+            try { FusionMP.Play.GuestPauseMenu.Frame(); } catch (Exception ex) { Err("GuestPauseMenu.Frame", ex); }
             try { FusionMP.Play.FriendPlay.Frame(); } catch (Exception ex) { Err("FriendPlay.Frame", ex); }
             try { FusionMP.Play.CursorView.Frame(); } catch (Exception ex) { Err("CursorView.Frame", ex); }
             try { TestCopy.Update(); BotCommands.Frame(); } catch (Exception ex) { Err("TestMode.Update", ex); }
             if (TestCopy.Active) try { PatchProfile.Frame(); } catch (Exception ex) { Err("PatchProfile.Frame", ex); }
+            try { TestMode.StarKeys.Frame(); } catch (Exception ex) { Err("StarKeys.Frame", ex); }
             try { FusionMP.Play.PlayProbe.Frame(); } catch (Exception ex) { Err("PlayProbe.Frame", ex); }
             try { Overlay.Update(); } catch (Exception ex) { Err("Overlay.Update", ex); }
             try { MenuEntry.Update(); } catch (Exception ex) { Err("MenuEntry.Update", ex); }
@@ -273,6 +282,16 @@ namespace FusionMP
         public override void OnApplicationQuit()
         {
             try { BotPipe.Stop(); } catch { }
+            try
+            {
+                if (FusionMP.Core.Progress.FriendLedger.Dirty)
+                {
+                    if (FusionMP.Core.Progress.FlushGate.Ok(FusionMP.Level.GameHooks.BlockJoinerSaves, FusionMP.Level.GameCalls.AtMenu(), FusionMP.Level.GameCalls.BoardAlive(), FusionMP.Level.GameHooks.AllSavesBlocked, true))
+                        FusionMP.Level.FriendSave.Flush("quit");
+                    else MpLog.I.Warn(FusionMP.Core.Logging.LogCat.STATE, "settings not saved at quit: a session or board is still open, or saving is blocked");
+                }
+            }
+            catch (Exception ex) { Err("FriendSave.quit", ex); }
             try { Net.Leave(); } catch (Exception ex) { Err("Net.Leave", ex); }
             try { MpLog.I.Flush(); } catch (Exception ex) { MelonLogger.Error("FusionMP flush failed: " + ex); }
             try { CrashRecorder.CleanExit(); } catch { }

@@ -15,15 +15,25 @@ namespace FusionMP.Level
 
         public static bool BoardAlive() => GameAPP.board != null;
 
+        /// <summary>A game menu is up: pause menu, settings or almanac. The single game-side definition; menus own the time scale.</summary>
+        public static bool MenuUp()
+        {
+            var s = GameAPP.theGameStatus;
+            return FusionMP.Core.Play.GameMenu.IsUp(s == GameStatus.Pause, s == GameStatus.OpenOptions, s == GameStatus.Almanac);
+        }
+
         /// <summary>At the main menu. Probe 2026-12-02: the menu reports status InGame, not OutGame; what marks it is no board and level type -1 (set by EnterMainMenu).</summary>
         public static bool AtMenu() => !BoardAlive() && (int)GameAPP.theBoardType == -1;
 
         static bool _entering;
+        static int _ownType = -1, _ownNumber = -1;
 
         /// <summary>From the EnterGame hook: a level the game itself loads (restart, retry, next level, a menu button) is not the mod's board.</summary>
         public static void NoteEnterGame()
         {
             if (_entering || !OwnBoard) return;
+            // Survival: the game itself enters the next round of the same level; that is still the level the mod entered.
+            if (GameAPP.theBoardType == LevelType.Survival && (int)GameAPP.theBoardType == _ownType && GameAPP.theBoardLevel == _ownNumber) return;
             OwnBoard = false;
             MpLog.I.Info(LogCat.LEVEL, "the game entered a level itself; that board is not the mod's to tear down");
         }
@@ -96,6 +106,7 @@ namespace FusionMP.Level
         {
             if (BoardAlive()) throw new InvalidOperationException("a board already exists");
             OwnBoard = true;
+            _ownType = type; _ownNumber = number;
             _entering = true;
             try { UIMgr.EnterGame((LevelType)type, number, -1, null); }
             finally { _entering = false; }
@@ -105,7 +116,7 @@ namespace FusionMP.Level
         public static string? TeardownOwnBoard()
         {
             if (!OwnBoard) return "not a board the mod entered";
-            if (GameAPP.theBoardType != LevelType.Advanture && GameAPP.theBoardType != LevelType.Challenge && GameAPP.theBoardType != LevelType.IZ && GameAPP.theBoardType != LevelType.Survival) return "not an Adventure, challenge or puzzle board";
+            if (!FusionMP.Core.Level.LevelEligibility.CanTearDown((int)GameAPP.theBoardType)) return "not an Adventure, challenge, puzzle or tower defense board";
             var b = Board.Instance;
             try { if (b != null) b.ClearTheBoard(); } catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "teardown ClearTheBoard: " + ex.Message); }
             try { GameAPP.UIManager?.PopAll(); } catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "teardown PopAll: " + ex.Message); }
@@ -120,6 +131,20 @@ namespace FusionMP.Level
 
         // ---------------------------------------------------------------- Task 8/9: level reads and writes
 
+        /// <summary>The MENU button as the game runs it (a Puzzle level has its own bottom menu): music paused, the menu pushed, status Pause.</summary>
+        public static void PressMenu()
+        {
+            try
+            {
+                var iz = IZBottomMenu.Instance;
+                var ui = InGameUI.Instance;
+                if (iz != null && iz.isActiveAndEnabled) iz.PauseGame();
+                else if (ui != null) ui.PauseGame();
+                else UIMgr.EnterPauseMenu();
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.LEVEL, "pause: pressing MENU: " + ex.Message); }
+        }
+
         public static int NewSeed() => System.Random.Shared.Next();
 
         /// <summary>On the card screen and not yet started: the InitBoard exists, status Selecting, Let's Rock not pressed.</summary>
@@ -128,6 +153,31 @@ namespace FusionMP.Level
             var ib = InitBoard.Instance;
             return ib != null && GameAPP.theGameStatus == GameStatus.Selecting && !ib.ready;
         }
+
+        /// <summary>Every menu type in every layer of the game's menu stack (empty on any exception).</summary>
+        public static int[] MenuTypesUp()
+        {
+            try
+            {
+                var res = new System.Collections.Generic.List<int>();
+                var stack = GameAPP.UIManager?.menuStack;
+                if (stack == null) return System.Array.Empty<int>();
+                var e = stack.GetEnumerator();
+                while (e.MoveNext())
+                {
+                    var layer = e.Current;
+                    for (int i = 0; layer != null && i < layer.Count; i++)
+                        if (layer[i] != null) res.Add((int)layer[i].uIType);
+                }
+                return res.ToArray();
+            }
+            catch { return System.Array.Empty<int>(); }
+        }
+
+        /// <summary>The game's screen stack holds a screen of this type (any layer).</summary>
+        public static bool ScreenOpen(Il2Cpp.UIType type) => System.Array.IndexOf(MenuTypesUp(), (int)type) >= 0;
+
+        public static bool AlmanacUp() => FusionMP.Core.Level.CardScreenMenus.AlmanacUp(MenuTypesUp());
 
         public static FusionMP.Core.Level.LevelFlags ReadFlags()
         {
@@ -299,6 +349,50 @@ namespace FusionMP.Level
         {
             if (!_randomSaved) return;
             UnityEngine.Random.state = _savedRandom; _randomSaved = false;
+        }
+
+        // The preview zombies are placed one per frame (InitZombieFromList is async: a UniTask.Yield between zombies), so the seed
+        // of the first call covers only the first zombie. The rest of the routine draws from its own stream, which carries on from
+        // where the seeded call stopped: every copy places the same zombies at the same places, and the game's own random (used by
+        // everything else between those frames) is untouched (2026-12-10).
+        static UnityEngine.Random.State _preview, _previewGame;
+        static bool _hasPreview, _inPreviewStep;
+
+        /// <summary>Right after the seeded first call: keep the preview's stream for its later steps.</summary>
+        public static void KeepPreviewStream()
+        {
+            if (!_randomSaved) return;
+            _preview = UnityEngine.Random.state; _hasPreview = true;
+        }
+
+        public static void ForgetPreviewStream() { _hasPreview = false; _inPreviewStep = false; }
+
+        /// <summary>A step of the preview routine: its draws come from the preview's stream. The first step starts the stream from the
+        /// level's shared seed (<paramref name="seed"/>; null alone: the game's own random). The routine's own call is not always
+        /// reached by its hook (the game's compiled code calls it in place), so the steps carry the seeding.</summary>
+        public static void PreviewStepBegin(int? seed)
+        {
+            if (_randomSaved || _inPreviewStep) return;   // inside the seeded call itself: already the shared stream
+            if (!_hasPreview)
+            {
+                if (seed == null) return;
+                var own = UnityEngine.Random.state;
+                UnityEngine.Random.InitState(seed.Value);
+                _preview = UnityEngine.Random.state; _hasPreview = true;
+                UnityEngine.Random.state = own;
+                MpLog.I.Info(LogCat.SYNC, $"preview zombies: shared stream from seed {seed.Value}");
+            }
+            _previewGame = UnityEngine.Random.state;
+            UnityEngine.Random.state = _preview;
+            _inPreviewStep = true;
+        }
+
+        public static void PreviewStepEnd()
+        {
+            if (!_inPreviewStep) return;
+            _preview = UnityEngine.Random.state;
+            UnityEngine.Random.state = _previewGame;
+            _inPreviewStep = false;
         }
 
         /// <summary>Call every frame: forgets OwnBoard once the board is gone by any route.</summary>

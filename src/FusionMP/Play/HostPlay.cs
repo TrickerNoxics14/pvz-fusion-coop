@@ -18,7 +18,7 @@ namespace FusionMP.Play
     public static class HostPlay
     {
         /// <summary>Set while the host places a plant for a friend: HostCapture stores it as the plant's owner.</summary>
-        public static byte PlacingOwner { get; private set; }
+        public static byte PlacingOwner { get; internal set; }
 
         /// <summary>The game's special placing helpers (Mouse.TryToSetPlantByCard) run only when the cell holds their target
         /// plant (research m3d, Mouse.txt:6098-7444). The host runs them for a friend with the game's own calls (Special:
@@ -90,7 +90,9 @@ namespace FusionMP.Play
         static readonly Dictionary<string, PacketBank> _byName = new Dictionary<string, PacketBank>(StringComparer.OrdinalIgnoreCase);
         const float HammerGap = 0.3f;   // game seconds between one friend's swings
         static readonly Dictionary<int, float> _hammerAt = new Dictionary<int, float>();
-        static readonly Dictionary<int, float> _gloveReadyAt = new Dictionary<int, float>();   // per friend, game time
+
+        /// <summary>A plant a friend's tool took this frame (shovel, wheelbarrow): nothing else may act on it.</summary>
+        internal static void Gone(uint id) => _shovelled.Add(id);
 
         public static void Frame()
         {
@@ -101,6 +103,8 @@ namespace FusionMP.Play
                 return;
             }
             if (_seq != h.LevelSeq) Begin(h.Level);
+            // Under the host's lose or award screen nothing is dealt, dropped or carried out; requests are refused at the door.
+            if (FusionMP.Level.HostDriver.EndScreenUp) return;
             HostBelt.Frame(_seq);
             HostDrops.Frame(_seq, _banks.Keys);
             SendUpgradeCards(h);
@@ -108,6 +112,7 @@ namespace FusionMP.Play
             float dt = Time.deltaTime;   // scaled game time: 0 while paused
             var seated = new HashSet<byte>(h.Players.Select(x => x.Id));   // a friend who left keeps frozen packets for a rejoin
             foreach (var kv in _banks) if (seated.Contains(kv.Key)) kv.Value.Tick(dt);
+            HostTools.Frame(id => seated.Contains(id) && h.Level.InLevel.Contains(id));
 
             var changed = new HashSet<byte>();
             if (Hold && h.Actions.Count > 0) { HeldMax = Math.Max(HeldMax, h.Actions.Count); }
@@ -147,6 +152,16 @@ namespace FusionMP.Play
         }
 
         static long _upgradesAt;
+
+        /// <summary>Mouse.MousePosition is read only and the game reads its field directly (offset 152 in this build,
+        /// ISIL of get_MousePosition). Written, then read back: false when it is not where we think.</summary>
+        internal static bool SetMouseAt(Mouse m, Vector2 at)
+        {
+            System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 152, BitConverter.SingleToInt32Bits(at.x));
+            System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 156, BitConverter.SingleToInt32Bits(at.y));
+            var now = m.MousePosition;
+            return now.x == at.x && now.y == at.y;
+        }
 
         /// <summary>The Gods levels: the cards are upgrade buttons; friends show the host's plant and price on each.</summary>
         static void SendUpgradeCards(FusionMP.Core.Session.HostSession h)
@@ -191,10 +206,22 @@ namespace FusionMP.Play
                     return new ActionReply(q.LevelSeq, q.ReqId, Reason.Unsupported, q.EntityId);
                 }
             }
+            // Two players picked one belt card in the same moment: only the one who keeps it may plant it.
+            if (q.Kind == ActionKind.Plant && BeltDeal.IsBelt(q.EntityId) && !HostBelt.MayPlant(q.EntityId, who))
+            {
+                MpLog.I.Info(LogCat.INPUT, $"play: player {who} request {q.ReqId}: belt card {q.EntityId} is held by another player");
+                return new ActionReply(q.LevelSeq, q.ReqId, Reason.Refused, q.EntityId);
+            }
             // A vase card is named by its number; any other card is the player's own packet.
             var belt = q.Kind == ActionKind.Take || BeltDeal.IsDropped(q.EntityId) ? HostDrops.Deal : HostBelt.Deal;
             if (belt != null && belt == HostBelt.Deal) HostBelt.Refresh();
-            try { return PlayRules.Handle(bank, _board, q, who, belt); }
+            try
+            {
+                var reply = PlayRules.Handle(bank, _board, q, who, belt, HostTools.Timers);
+                // Still recharging for this player: its slot is told again how long (it may have drifted from the host's).
+                if (reply.Reason == Reason.Cooling && PlayRules.ToolOf(q.Kind) is ToolKind tool) HostTools.Tell(who, tool);
+                return reply;
+            }
             catch (Exception ex)
             {
                 MpLog.I.Error(LogCat.ERROR, $"play: request {q.ReqId} of player {who} threw: {ex}");
@@ -206,7 +233,8 @@ namespace FusionMP.Play
         {
             _retry.Clear();
             _seq = level.Seq;
-            _banks.Clear(); _nextPackets.Clear(); _collected.Clear(); _shovelled.Clear(); _gloveReadyAt.Clear(); _hammerAt.Clear(); _byName.Clear(); Handled.Clear(); HeldMax = 0;
+            _banks.Clear(); _nextPackets.Clear(); _collected.Clear(); _shovelled.Clear(); _hammerAt.Clear(); _byName.Clear(); Handled.Clear(); HeldMax = 0;
+            HostTools.Reset("a new level");
             HostBelt.Reset();
             foreach (var id in level.InLevel)
             {
@@ -270,6 +298,7 @@ namespace FusionMP.Play
             _retry.Clear();
             MpLog.I.Info(LogCat.LEVEL, $"level {_seq}: play over; {_banks.Count} friend bank(s) forgotten");
             _seq = 0; _banks.Clear(); _nextPackets.Clear(); _collected.Clear(); _shovelled.Clear();
+            HostTools.Reset("level over");
             HostBelt.Reset();
             HostDrops.Reset();
         }
@@ -421,10 +450,45 @@ namespace FusionMP.Play
                 finally { m.theMouseRow = wasRow; m.theMouseColumn = wasCol; }
             }
 
+            /// <summary>The facing the friend sent with the request being handled (Towards + 1; 0 = none: the host's).</summary>
+            static byte _facing;
+
+            public void SetFacing(byte facing) => _facing = facing;
+
             static void Face(Plant? p)
             {
                 var tower = p?.TryCast<TowerPlant>();
-                if (tower != null && InGameUI.Instance != null) tower.SetTowards(InGameUI.Instance.towards);
+                if (tower == null) return;
+                if (_facing > 0) tower.SetTowards((Towards)(_facing - 1));
+                else if (InGameUI.Instance != null) tower.SetTowards(InGameUI.Instance.towards);
+            }
+
+            /// <summary>Tower defense: a friend's upgrade button, done by the game's own upgrade menu code (its price, its sun,
+            /// its upgrade) on a menu object that is never shown.</summary>
+            public Reason TowerUpgrade(uint id, int choice, int owner)
+            {
+                var tower = HostCapture.ObjOf(id)?.TryCast<TowerPlant>();
+                if (tower == null || Board.Instance == null || _shovelled.Contains(id)) return Reason.Refused;
+                var was = tower.upgradeType;
+                if (choice == 1 ? was != TowerUpgradeType.Default : was != TowerUpgradeType.Upgraded) return Reason.Refused;
+                var data = PlantDataManager.GetPlantData(tower.thePlantType);
+                if (data == null) return Reason.Refused;
+                int sun = Board.Instance.theSun;
+                var go = new GameObject("FusionMP_TowerUpgrade");
+                go.SetActive(false);
+                try
+                {
+                    var menu = go.AddComponent<TowerUpgradeMenu>();
+                    menu.plant = tower;
+                    menu.basicCost = data.cost;
+                    // The last step of each button redraws the menu's texts, which this unshown one does not have.
+                    try { if (choice == 1) menu.Select1(); else if (choice == 2) menu.Select2(); else menu.Select3(); }
+                    catch (Exception ex) { MpLog.I.Debug(LogCat.INPUT, "tower upgrade, menu text: " + ex.Message); }
+                }
+                finally { UnityEngine.Object.Destroy(go); }
+                if (tower.upgradeType == was) return Board.Instance.theSun < data.cost ? Reason.NoSun : Reason.Refused;
+                MpLog.I.Info(LogCat.INPUT, $"play: player {owner} upgrades tower {tower.thePlantType}: {was} -> {tower.upgradeType} (sun {sun} -> {Board.Instance.theSun})");
+                return Reason.Ok;
             }
 
             static ZombieBattleManager? Battle => GameAPP.board != null && Board.Instance != null && Board.Instance.boardTag.zombieBattle ? ZombieBattleManager.Instance : null;
@@ -495,31 +559,18 @@ namespace FusionMP.Play
 
             public Reason Hammer(float x, float y, int owner)
             {
-                var hammer = UnityEngine.Object.FindObjectOfType<Hammer>();
-                if (hammer == null || !hammer.gameObject.activeInHierarchy) return Reason.Unsupported;
-                if (!hammer.avaliable) return Reason.Cooling;   // 4.2: the hammer tool on ordinary levels recharges
-                var m = Mouse.Instance;
-                if (m == null) return Reason.Unsupported;
-                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something: not a recharge
+                // Its own recharge was checked (PlayRules, the player's own timer); a second swing from one friend within
+                // a moment is a double click.
                 if (_hammerAt.TryGetValue(owner, out float last) && Time.time - last < HammerGap) return Reason.Busy;
-                _hammerAt[owner] = Time.time;
-                // The game's own swing (the damage is inside Hammer.Use, which reads the pointer): the pointer is the
-                // friend's spot for this one call (owner 2026-12-03). The host holds nothing, so Use's tidying drops nothing.
-                float cd = hammer.CD, full = hammer.fullCD;
-                string near = string.Join(" ", UnityEngine.Object.FindObjectsOfType<Zombie>().Select(z => z.GetComponent<Collider2D>()).Where(c => c != null)
-                    .Select(c => $"[{c.bounds.min.x:0.00},{c.bounds.min.y:0.00}..{c.bounds.max.x:0.00},{c.bounds.max.y:0.00}]").Take(4));
-                // 4.2, ordinary levels: Use only starts the swing; the blow lands later where the hammer itself is (its
-                // animation's AnimCrush, which also puts it back), so it is picked up and carried to the friend's spot.
-                // On hammer levels Use reads the pointer itself.
-                if (Board.Instance != null && !Board.Instance.boardTag.isHammerZombie)
+                var r = HostTools.Hammer(x, y, owner);
+                if (r == Reason.Ok)
                 {
-                    hammer.PickUp();
-                    hammer.transform.position = new Vector3(x, y, hammer.transform.position.z);
+                    _hammerAt[owner] = Time.time;
+                    string near = string.Join(" ", UnityEngine.Object.FindObjectsOfType<Zombie>().Select(z => z.GetComponent<Collider2D>()).Where(c => c != null)
+                        .Select(c => $"[{c.bounds.min.x:0.00},{c.bounds.min.y:0.00}..{c.bounds.max.x:0.00},{c.bounds.max.y:0.00}]").Take(4));
+                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner} hammers at ({x:0.00},{y:0.00}); zombie boxes {near}");
                 }
-                if (!HostPointer.At(x, y, () => hammer.Use(m))) { hammer.PutDown(); return Reason.Unsupported; }
-                MpLog.I.Info(LogCat.INPUT, $"play: hammer cd {cd:0.##}/{full:0.##} -> {hammer.CD:0.##} avail {hammer.avaliable}; zombie boxes {near}");
-                MpLog.I.Info(LogCat.INPUT, $"play: player {owner} hammers at ({x:0.00},{y:0.00})");
-                return Reason.Ok;
+                return r;
             }
 
             public Reason UseCard(int card, int type, int row, int col, int owner)
@@ -536,22 +587,26 @@ namespace FusionMP.Play
                 if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something
                 int wasRow = m.theMouseRow, wasCol = m.theMouseColumn, sun = Board.Instance.theSun;
                 float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
+                var wasFacing = m.plantTowards;
                 PlacingOwner = (byte)owner;
                 try
                 {
                     // The game's own click on the card, then on the cell, so whatever the card does here happens.
                     m.ClickOnCard(c);
                     if (m.theCardOnMouse == null) return Reason.Refused;
+                    // Tower defense: the card faces the friend's way (the game plants with the mouse's direction).
+                    if (_facing > 0) m.plantTowards = (Towards)(_facing - 1);
                     m.theMouseColumn = col; m.theMouseRow = row;
                     if (!HostPointer.At(x, y, () => m.TryToSetPlantByCard())) return Reason.Unsupported;
                     bool used = m.theCardOnMouse == null;
-                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner} plants from card {card} ({(PlantType)type}) at {row},{col}: {(used ? "done" : "refused by the game")} (sun {sun} -> {Board.Instance.theSun})");
+                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner} plants from card {card} ({(PlantType)type}) at {row},{col} facing {_facing}: {(used ? "done" : "refused by the game")} (sun {sun} -> {Board.Instance.theSun})");
                     return used ? Reason.Ok : Reason.Occupied;
                 }
                 finally
                 {
                     if (m.theCardOnMouse != null) { m.theCardOnMouse.PutDown(); m.ClearItemOnMouse(true); }
                     m.theMouseRow = wasRow; m.theMouseColumn = wasCol; PlacingOwner = 0;
+                    m.plantTowards = wasFacing;
                 }
             }
 
@@ -574,79 +629,27 @@ namespace FusionMP.Play
                 return Reason.Ok;
             }
 
-            /// <summary>Mouse.MousePosition is read only and the game reads its field directly (offset 152 in this build,
-            /// ISIL of get_MousePosition). Written, then read back: false when it is not where we think.</summary>
-            static bool SetMouseAt(Mouse m, Vector2 at)
-            {
-                System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 152, BitConverter.SingleToInt32Bits(at.x));
-                System.Runtime.InteropServices.Marshal.WriteInt32(m.Pointer + 156, BitConverter.SingleToInt32Bits(at.y));
-                var now = m.MousePosition;
-                return now.x == at.x && now.y == at.y;
-            }
 
-            public Reason Wheel(uint id, int row, int col, int owner)
+            public Reason WheelLoad(uint id, int owner)
             {
                 var src = HostCapture.ObjOf(id)?.TryCast<Plant>();
-                if (src == null || _shovelled.Contains(id) || !OnLawn(row, col)) return Reason.Refused;
-                var wheel = UnityEngine.Object.FindObjectOfType<Wheel>();
-                var m = Mouse.Instance;
-                if (wheel == null || m == null || !wheel.gameObject.activeInHierarchy) return Reason.Unsupported;
-                if (!wheel.avaliable || wheel.CD < wheel.fullCD) return Reason.Cooling;   // used earlier this frame: not marked unavailable yet
-                // The host holding something, or its own barrow loaded, is left alone.
-                if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null || wheel.thePlantType != PlantType.Nothing) return Reason.HostBusy;
-                int fromRow = src.thePlantRow, fromCol = src.thePlantColumn;
-                if (fromRow == row && fromCol == col) return Reason.Refused;
-                float cd = wheel.CD; bool ready = wheel.avaliable;
-                int wasRow = m.theMouseRow, wasCol = m.theMouseColumn;
-                var wasAt = m.MousePosition;
-                // It finds the plant with a ray at the mouse's own position, and places by the mouse's cell.
-                var at = (Vector2)src.transform.position + new Vector2(0f, 0.4f);
-                var to = new Vector2(m.GetBoxXFromColumn(col), m.GetBoxYFromRow(row) + 0.4f);
-                try
-                {
-                    // The game's own two uses (load at the plant's cell, unload at the other); it reads the mouse's cell.
-                    m.theMouseRow = fromRow; m.theMouseColumn = fromCol; if (!SetMouseAt(m, at)) return Reason.Unsupported;
-                    // The game takes the top plant of the cell, which on a stacked cell may not be the one named.
-                    var there = new List<Plant>();
-                    var hit = m.GetPlantsOnMouse();
-                    if (hit != null) for (int i = 0; i < hit.Count; i++) if (hit[i] != null) there.Add(hit[i]);
-                    wheel.PickUp(); wheel.Use(m);
-                    if (wheel.thePlantType == PlantType.Nothing) { wheel.PutDown(); MpLog.I.Warn(LogCat.INPUT, $"play: wheelbarrow found no plant at {fromRow},{fromCol}"); return Reason.Refused; }
-                    var carried = wheel.thePlantType;
-                    var taken = src.thePlantType == carried ? src : there.FirstOrDefault(x => x.thePlantType == carried);
-                    if (taken != null && HostCapture.TryId(taken.Pointer, out uint takenId))
-                    {
-                        PlacingOwner = HostCapture.OwnerOf(takenId);
-                        _shovelled.Add(takenId);   // gone this frame: nothing else may act on it
-                    }
-                    bool PutBack()
-                    {
-                        m.theMouseRow = fromRow; m.theMouseColumn = fromCol; SetMouseAt(m, at);
-                        wheel.PickUp(); wheel.Use(m);
-                        bool back = wheel.thePlantType == PlantType.Nothing;
-                        if (back) { wheel.CD = cd; wheel.avaliable = ready; if (taken != null && HostCapture.TryId(taken.Pointer, out uint backId)) _shovelled.Remove(backId); }   // nothing moved: no recharge
-                        MpLog.I.Write(LogCat.INPUT, back ? LogLevel.Warn : LogLevel.Error, $"play: wheelbarrow could not unload {carried} at {row},{col}; put back: {back}" + (back ? "" : " (it is still in the host's wheelbarrow)"));
-                        return back;
-                    }
-                    if (!CreatePlant.Instance.CheckBox(col, row, carried)) { PutBack(); return Reason.Occupied; }
-                    m.theMouseRow = row; m.theMouseColumn = col; SetMouseAt(m, to);
-                    wheel.PickUp(); wheel.Use(m);
-                    if (wheel.thePlantType != PlantType.Nothing) { PutBack(); return Reason.Occupied; }
-                    MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s wheelbarrow: {carried} {fromRow},{fromCol} -> {row},{col}");
-                    return Reason.Ok;
-                }
-                finally { m.theMouseRow = wasRow; m.theMouseColumn = wasCol; SetMouseAt(m, wasAt); PlacingOwner = 0; }
+                if (src == null || _shovelled.Contains(id)) return Reason.Refused;
+                return HostTools.WheelLoad(src, id, owner);
             }
+
+            public Reason UseSpecial(uint id, int kind, int owner) => HostBelt.UseSpecial(id, kind, owner);
+
+            public Reason WheelUnload(int row, int col, int owner) => !OnLawn(row, col) ? Reason.Refused : HostTools.WheelUnload(row, col, owner);
 
             public Reason Move(uint id, int row, int col, int owner)
             {
                 var src = HostCapture.ObjOf(id)?.TryCast<Plant>();
                 if (src == null || _shovelled.Contains(id) || !OnLawn(row, col)) return Reason.Refused;
                 if (Board.Instance != null && Board.Instance.boardTag.isChess) return ChessMove(src, row, col, owner);
-                var glove = UnityEngine.Object.FindObjectOfType<Glove>();
+                var glove = HostTools.Own<Glove>();
                 if (glove == null || !glove.gameObject.activeInHierarchy) return Reason.Unsupported;
-                if (_gloveReadyAt.TryGetValue(owner, out float ready) && Time.time < ready) return Reason.Cooling;
                 if (src.thePlantRow == row && src.thePlantColumn == col) return Reason.Unsupported;   // the game's un-fuse path
+                if (Mouse.Instance != null && MouseHand.HoldsPlant(Mouse.Instance, src)) return Reason.HostBusy;   // on the host's glove
                 var type = src.thePlantType;
                 if (!CreatePlant.Instance.CheckBox(col, row, type) && FusesWith(row, col, (int)type) == null) return Reason.Occupied;
                 var before = src.Pointer;
@@ -655,8 +658,13 @@ namespace FusionMP.Play
                 try { made = CreatePlant.Instance.SetPlant(col, row, type, src, default, false, true, null); }   // as TryToSetPlantByGlove
                 finally { PlacingOwner = 0; }
                 if (made == null) return Reason.Refused;
-                _gloveReadyAt[owner] = Time.time + glove.fullCD;
-                MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s glove: {type} -> {row},{col} " + (made.Pointer == before ? "moved" : $"fused into {made.thePlantType}") + $" (glove ready in {glove.fullCD:0.#} s)");
+                if (_facing > 0) Face(made);
+                // The game's own recharge after a glove move (TryToSetPlantByGlove -> StartPlantGloveCooldown of the held
+                // type), this player's own (owner 2026-12-09); the host's glove keeps its own.
+                var cd = HostTools.GloveCooldown(type);
+                if (cd is { } started) HostTools.StartTool((byte)owner, ToolKind.Glove, started.Full, started.Cd);
+                MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s glove: {type} -> {row},{col} " + (made.Pointer == before ? "moved" : $"fused into {made.thePlantType}")
+                    + (cd is { } g ? $" (its glove recharges from {g.Cd:0.#} of {g.Full:0.#} s)" : " (no glove recharge here)"));
                 return Reason.Ok;
             }
 
@@ -668,6 +676,7 @@ namespace FusionMP.Play
                 if (m == null) return Reason.Unsupported;
                 if (m.theItemOnMouse != null || m.theCardOnMouse != null || m.thePlantOnGlove != null) return Reason.HostBusy;   // the host is holding something
                 if (piece.thePlantRow == row && piece.thePlantColumn == col) return Reason.Unsupported;
+                (float Full, float Cd)? recharge = null;
                 float x = m.GetBoxXFromColumn(col), y = Lawnf.GetBoxYFromRow(row);
                 int from = piece.thePlantRow * 100 + piece.thePlantColumn;
                 var heldType = m.thePlantTypeOnMouse;
@@ -676,9 +685,13 @@ namespace FusionMP.Play
                     m.thePlantOnGlove = piece;
                     m.thePlantTypeOnMouse = piece.thePlantType;
                     m.theMouseColumn = col; m.theMouseRow = row;
-                    if (!HostPointer.At(x, y, () => m.TryToSetPlantByGlove())) return Reason.Unsupported;
+                    bool ran = false;
+                    // The game's placing starts the glove's recharge on the host's glove: it is this player's own.
+                    recharge = HostTools.WithGloveKept(() => ran = HostPointer.At(x, y, () => m.TryToSetPlantByGlove()));
+                    if (!ran) return Reason.Unsupported;
                 }
                 finally { m.thePlantOnGlove = null; m.thePlantTypeOnMouse = heldType; }
+                if (recharge is { } r) HostTools.StartTool((byte)owner, ToolKind.Glove, r.Full, r.Cd);
                 bool moved = piece != null && piece.thePlantRow == row && piece.thePlantColumn == col;
                 MpLog.I.Info(LogCat.INPUT, $"play: player {owner}'s chess move to {row},{col}: {(moved ? "done" : "refused by the game")} (from {from})");
                 return moved ? Reason.Ok : Reason.Refused;
@@ -690,8 +703,23 @@ namespace FusionMP.Play
                 if (_shovelled.Contains(id)) return false;   // already shovelled this frame (the object lives until the frame ends)
                 var p = HostCapture.ObjOf(id)?.TryCast<Plant>();
                 if (p == null) return false;
+                // The host holds this plant on its glove (the game's pick leaves it on the lawn): not shovelled under its hand.
+                if (Mouse.Instance != null && MouseHand.HoldsPlant(Mouse.Instance, p))
+                {
+                    MpLog.I.Info(LogCat.INPUT, $"play: shovel on {id} refused: the host holds it");
+                    return false;
+                }
+                // The game's own shovel at the plant (its gates, the garden, its refunds), the host's hand as it was after.
+                bool? used = HostTools.Shovel(p);
+                if (used != null)
+                {
+                    MpLog.I.Info(LogCat.INPUT, $"play: the game's shovel on {id}: {(used.Value ? "a plant went" : "the game kept it")}");
+                    return used.Value;
+                }
+                // The game's shovel cannot serve now (the host holds it, the Hover Garden with a full hand, no ray hits the
+                // plant): Plant.Die(ByShovel), as before.
                 _shovelled.Add(id);
-                // The game's shovel: Plant.Die(ByShovel). No refund: probe 3b (b) saw none in a normal level (ledgered).
+                MpLog.I.Info(LogCat.INPUT, $"play: shovel on {id} without the game's shovel (Die ByShovel)");
                 p.Die(Plant.DieReason.ByShovel);
                 return true;
             }

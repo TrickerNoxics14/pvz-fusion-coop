@@ -98,6 +98,8 @@ namespace FusionMP.Core.Session
         readonly HashSet<byte> _restoring = new HashSet<byte>();
         /// <summary>Late players who just started (the host driver sends them the lawn and builds their packets).</summary>
         public Queue<byte> LateStarted { get; } = new Queue<byte>();
+        /// <summary>Names of friends who left on purpose (said Bye); the host driver drains it every frame. Capped at 8.</summary>
+        public Queue<string> Left { get; } = new Queue<string>();
 
         /// <summary>Names the host is waiting for: dropped players, and latecomers still picking.</summary>
         public IReadOnlyList<string> WaitingFor
@@ -128,7 +130,7 @@ namespace FusionMP.Core.Session
 
         public bool MirrorsTo(byte id) => _level != null && _levelStarted && id != 0 && _level.Mirrored.Contains(id);
 
-        void ForgetLate() { _lost.Clear(); _waitingLost.Clear(); _restoring.Clear(); LateStarted.Clear(); }
+        void ForgetLate() { _lost.Clear(); _waitingLost.Clear(); _restoring.Clear(); LateStarted.Clear(); _ending = null; }
         bool _levelStarted;
         uint _levelSeq;
 
@@ -144,7 +146,7 @@ namespace FusionMP.Core.Session
         public uint BeginLevel(Func<uint, LevelEnter> build)
         {
             AnswerQueuedStale();
-            ForgetLate();
+            ForgetLate(); _pan = null; Pauses.Clear();
             uint seq = ++_levelSeq;
             var enter = build(seq) with { LevelSeq = seq };
             _level = new HostLevel(seq, enter, enter.Shares.Select(s => s.Id).ToArray(), _nowMs(), NameOf);
@@ -162,7 +164,7 @@ namespace FusionMP.Core.Session
         public uint BeginStartedLevel(Func<uint, LevelEnter> build)
         {
             AnswerQueuedStale();
-            ForgetLate();
+            ForgetLate(); _pan = null; Pauses.Clear();
             uint seq = ++_levelSeq;
             var enter = build(seq) with { LevelSeq = seq };
             _level = new HostLevel(seq, enter, new byte[] { 0 }, _nowMs(), NameOf);
@@ -180,7 +182,7 @@ namespace FusionMP.Core.Session
         public void BeginSolo(string why)
         {
             AnswerQueuedStale();
-            ForgetLate();
+            ForgetLate(); _pan = null; Pauses.Clear();
             uint seq = ++_levelSeq;
             _level = null; _levelStarted = false;
             InLevel = true;
@@ -188,6 +190,71 @@ namespace FusionMP.Core.Session
             _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {seq}: host plays alone ({why})");
             var msg = new LevelSolo(seq, why);
             foreach (var p in _peers.Values) if (p.HelloDone) _server.Get(p.ConnId)?.Send(msg, HostTick);
+        }
+
+        // ---------------------------------------------------------------- the opening camera pan (2026-12-10)
+
+        PanGate? _pan;
+
+        /// <summary>The host's copy is holding its time at the start of the pan, waiting for the friends who are loading.</summary>
+        public bool PanWaiting => _pan != null && !_pan.Released;
+        public bool PanReleased => _pan != null && _pan.Released;
+        /// <summary>The host-clock moment (32-bit ms) every copy lets its time go; valid when PanReleased.</summary>
+        public uint PanTick => _pan?.Tick ?? 0;
+
+        /// <summary>After BeginLevel or BeginStartedLevel with PanHold: waits for every friend's PanReady, then (in Tick) sends PanAt.</summary>
+        public void BeginPanHold()
+        {
+            if (_level == null) return;
+            _panMoveSent = false; _panMoveTick = 0;
+            _pan = new PanGate(_level.Seq, _peers.Values.Where(x => x.HelloDone).Select(x => x.Id), _nowMs());
+            _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: holding the opening pan for " + (_peers.Values.Count(x => x.HelloDone)) + " friend(s)");
+            PollPan();
+        }
+
+        bool _panMoveSent;
+        uint _panMoveTick;
+
+        /// <summary>The host's camera reached its first move of the opening pan. Names the moment (host clock) every copy moves
+        /// its camera and tells the friends in the level; returns the tick, or 0 when there is nothing to sync (no held pan in
+        /// this level, nobody else in it, or already sent): the host then goes at once.</summary>
+        public uint SendPanMove()
+        {
+            var g = _pan;
+            if (g == null || _level == null || g.LevelSeq != _level.Seq || !g.Released || _panMoveSent) return 0;
+            _panMoveSent = true;
+            var friends = _level.InLevel.Where(id => id != 0).ToList();
+            if (friends.Count == 0 || !_peers.Values.Any(x => x.HelloDone && friends.Contains(x.Id))) return 0;
+            _panMoveTick = EndingTiming.PanMoveTick(_nowMs());
+            _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {g.LevelSeq}: opening pan camera moves at host tick {_panMoveTick}");
+            var msg = new PanMove(g.LevelSeq, _panMoveTick);
+            foreach (var id in friends) SendTo(id, msg);
+            return _panMoveTick;
+        }
+
+        void PollPan()
+        {
+            var g = _pan;
+            if (g == null || _level == null || !g.Poll(_nowMs())) return;
+            _log.Write(LogCat.LEVEL, g.TimedOut ? LogLevel.Warn : LogLevel.Info,
+                $"level {g.LevelSeq}: opening pan released at host tick {g.Tick}" + (g.TimedOut ? " (waited " + PanGate.TimeoutMs / 1000 + " s, going on without the rest)" : ""));
+            var msg = new PanAt(g.LevelSeq, g.Tick);
+            foreach (var p in _peers.Values) if (p.HelloDone) _server.Get(p.ConnId)?.Send(msg, HostTick);
+        }
+
+        void OnPanReady(Peer p, PanReady m)
+        {
+            if (!CurrentLevel(p, MsgType.PanReady, m.LevelSeq)) return;
+            var g = _pan;
+            if (g == null || g.LevelSeq != m.LevelSeq) { SendTo(p.Id, new PanAt(m.LevelSeq, 0)); return; }   // the host does not hold: go now
+            if (g.Released)
+            {
+                SendTo(p.Id, new PanAt(g.LevelSeq, g.Tick));
+                if (_panMoveSent && _panMoveTick != 0) SendTo(p.Id, new PanMove(g.LevelSeq, _panMoveTick));   // so it does not wait for it
+                return;
+            }   // a straggler: the tick has passed or is near
+            g.Ready(p.Id);
+            PollPan();
         }
 
         public void SetHostPicks(Pick[] picks)
@@ -206,7 +273,7 @@ namespace FusionMP.Core.Session
             if (!v.Start) { SendPickState(v.Refusal); return v; }
             _levelStarted = true;
             foreach (var id in v.Without) SendTo(id, new LevelEnd(_level.Seq, LevelEndReason.StartedWithoutYou));
-            var start = new LevelStart(_level.Seq, _level.State().Players);
+            var start = new LevelStart(_level.Seq, _level.State().Players) { StartTick = (uint)_nowMs() };
             foreach (var id in _level.InLevel) if (id != 0) SendTo(id, start);
             if (v.Without.Length > 0) SendPickState();   // the left-out player's share and forced cards were dealt again
             return v;
@@ -217,7 +284,7 @@ namespace FusionMP.Core.Session
         {
             if (!InLevel) return;
             AnswerQueuedStale();   // before LevelEnd: every request gets its one reply
-            ForgetLate();
+            ForgetLate(); _pan = null; Pauses.Clear();
             _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_levelSeq}: end ({r})");
             var msg = new LevelEnd(_levelSeq, r);
             foreach (var p in _peers.Values) if (p.HelloDone) _server.Get(p.ConnId)?.Send(msg, HostTick);
@@ -247,6 +314,8 @@ namespace FusionMP.Core.Session
 
         /// <summary>Friends' per-entity hashes after a mismatch, for the host mirror to diff (main thread).</summary>
         /// <summary>Friends' votes on the modifier cards, for the game side to take.</summary>
+        /// <summary>Friends' pause and resume requests of the running level, for the host game (main thread).</summary>
+        public Queue<(byte Player, PauseRequest Request)> Pauses { get; } = new Queue<(byte, PauseRequest)>();
         public Queue<(byte Player, ModifierCast Cast)> Casts { get; } = new Queue<(byte, ModifierCast)>();
 
         /// <summary>Friends' scratch card inputs, for the game side to take.</summary>
@@ -274,8 +343,12 @@ namespace FusionMP.Core.Session
         public void SendPackets(byte playerId, PacketState state) => SendMirrorTo(playerId, state);
 
         public void SendBelt(byte playerId, BeltState state) => SendMirrorTo(playerId, state);
+        /// <summary>The exact belt (card positions, order, holders) to this friend; only inside the running level.</summary>
+        public void SendBeltPose(byte playerId, BeltPose pose) => SendMirrorTo(playerId, pose);
         public void SendDrops(byte playerId, DropState state) => SendMirrorTo(playerId, state);
         public void SendUpgrades(byte playerId, UpgradeState state) => SendMirrorTo(playerId, state);
+        /// <summary>This friend's own recharge of one tool (owner 2026-12-09); only inside the running level.</summary>
+        public void SendTools(byte playerId, ToolState state) => SendMirrorTo(playerId, state);
 
         /// <summary>The host opened a gift box: the friends in the level now get the same garden plant.</summary>
         public void Gift(int plant)
@@ -286,14 +359,51 @@ namespace FusionMP.Core.Session
         }
 
         uint _wonSeq;
+        LevelWon _wonMsg = null!;   // this level's win, kept for a player who comes in during the award screen
 
         /// <summary>The host's trophy was picked up: told once per level, to the friends in it now.</summary>
         public void LevelWon(long coins)
         {
             if (_level == null || !_levelStarted || _wonSeq == _level.Seq) return;
             _wonSeq = _level.Seq;
+            _wonMsg = new LevelWon(_level.Seq, Math.Max(0, coins)) { HostTick = (uint)_nowMs() };
             _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: won; {coins} coin(s); rewards for players {string.Join(",", _level.Mirrored)}");
-            foreach (var id in _level.Mirrored.ToArray()) SendMirrorTo(id, new LevelWon(_level.Seq, Math.Max(0, coins)));
+            foreach (var id in _level.Mirrored.ToArray()) SendMirrorTo(id, _wonMsg);
+        }
+
+        /// <summary>The host's lose screen opened (the level goes on until the host leaves it): friends get the game's lose screen too.</summary>
+        public void Lose(string reason)
+        {
+            if (_level == null || !_levelStarted || _ending != null) return;
+            var cue = new EndCue(_level.Seq, (uint)_nowMs(), EndCueKind.Lose, TextLimit.Utf8(reason ?? "", LevelCaps.MaxTextBytes), Array.Empty<long>());
+            _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: lose screen for players {string.Join(",", _level.Mirrored.Where(id => id != 0))}");
+            SendEnding(cue);
+        }
+
+        /// <summary>The host's "Level Complete" screen opened: friends get theirs, with the host's numbers.</summary>
+        public void ResultScreen(long[] numbers)
+        {
+            if (_level == null || !_levelStarted || _ending != null) return;
+            if (!ResultStats.Valid(numbers)) { _log.Write(LogCat.LEVEL, LogLevel.Warn, $"level {_level.Seq}: result screen numbers are not valid; friends get none"); return; }
+            var cue = new EndCue(_level.Seq, (uint)_nowMs(), EndCueKind.Result, "", numbers);
+            _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: award screen for players {string.Join(",", _level.Mirrored.Where(id => id != 0))}");
+            SendEnding(cue);
+        }
+
+        EndCue? _ending;   // the end screen the host is on (kept for a player who comes in during it)
+
+        void SendEnding(EndCue cue)
+        {
+            _ending = cue;
+            foreach (var id in _level!.Mirrored.ToArray()) SendMirrorTo(id, cue);
+        }
+
+        /// <summary>A player who just joined the running level (a late start or a rejoin) gets the end screen the host is on.</summary>
+        public void ResendEnding(byte id)
+        {
+            if (_ending == null || _level == null || _ending.LevelSeq != _level.Seq) return;
+            if (_wonMsg != null && _wonMsg.LevelSeq == _level.Seq) SendMirrorTo(id, _wonMsg);   // the win first: the cue's screen needs it
+            SendMirrorTo(id, _ending);
         }
 
         public const long CursorLifeMs = 2000;
@@ -329,6 +439,13 @@ namespace FusionMP.Core.Session
         void OnAction(Peer p, ActionRequest q)
         {
             long now = _nowMs();
+            if (_level != null && _levelStarted && _ending != null && q.LevelSeq == _level.Seq && _level.Mirrored.Contains(p.Id))
+            {
+                // The host is on its lose or award screen: its lawn is frozen (or gone), nothing is carried out.
+                RefuseLog(p, now, LogLevel.Info, $"action {q.Kind} req={q.ReqId} refused: the host is on an end screen (player {p.Id})");
+                SendTo(p.Id, new ActionReply(q.LevelSeq, q.ReqId, Reason.Refused, q.EntityId));
+                return;
+            }
             if (_level == null || !_levelStarted || q.LevelSeq != _level.Seq || !_level.Mirrored.Contains(p.Id))
             {
                 RefuseLog(p, now, LogLevel.Info, $"stale action {q.Kind} req={q.ReqId} seq={q.LevelSeq} current={_levelSeq} started={_levelStarted} from player {p.Id}");
@@ -428,6 +545,7 @@ namespace FusionMP.Core.Session
                 }
             }
 
+            PollPan();
             long now = _nowMs();
             foreach (var p in _peers.Values.ToArray())
             {
@@ -488,12 +606,13 @@ namespace FusionMP.Core.Session
                 case Ping _:
                     break; // Pong is sent by OnFrameTap on the reader thread, so liveness never waits for Tick
                 case Bye b:
-                    Remove(p, "left: " + TextLimit.OneLine(b.Reason, 200) + SinceLastHeard(LastHeardOf(p.ConnId)), true);
+                    Remove(p, "left: " + TextLimit.OneLine(b.Reason, 200) + SinceLastHeard(LastHeardOf(p.ConnId)), true, deliberate: true);
                     break;
                 case LevelLoaded ll:
                     if (!CurrentLevel(p, MsgType.LevelLoaded, ll.LevelSeq)) break;
                     _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {ll.LevelSeq}: player {p.Id} ({p.Name}) loaded ok={ll.Ok}"
                         + (ll.Ok ? $" unlocked={ll.Unlocked.Length}" : " reason=" + TextLimit.OneLine(ll.Reason, 200)));
+                    if (!ll.Ok) _pan?.Drop(p.Id);
                     // A running level's players have loaded; only a latecomer can still fail (review 2026-12-04).
                     if (!ll.Ok && _levelStarted && !_level!.IsLate(p.Id)) break;
                     if (!ll.Ok && _levelStarted && _restoring.Remove(p.Id))
@@ -503,6 +622,9 @@ namespace FusionMP.Core.Session
                     }
                     else _level!.OnLoaded(p.Id, ll);
                     SendPickState();
+                    break;
+                case PanReady pr:
+                    OnPanReady(p, pr);
                     break;
                 case MyPicks mp:
                     if (!CurrentLevel(p, MsgType.MyPicks, mp.LevelSeq)) break;
@@ -528,6 +650,9 @@ namespace FusionMP.Core.Session
                     break;
                 case ModifierCast mc:
                     if (CurrentLevel(p, MsgType.ModifierCast, mc.LevelSeq) && _levelStarted && Casts.Count < 64) Casts.Enqueue((p.Id, mc));
+                    break;
+                case PauseRequest pq:
+                    if (CurrentLevel(p, MsgType.PauseRequest, pq.LevelSeq) && _levelStarted && Pauses.Count < 16) Pauses.Enqueue((p.Id, pq));
                     break;
                 case ScratchInput si:
                     if (CurrentLevel(p, MsgType.ScratchInput, si.LevelSeq) && _levelStarted && Scratches.Count < 512) Scratches.Enqueue((p.Id, si));
@@ -632,7 +757,8 @@ namespace FusionMP.Core.Session
         }
 
         /// <param name="failure">Incident kind when the peer went away wrongly; null for a normal leave.</param>
-        void Remove(Peer p, string why, bool closeConn, string? failure = null)
+        /// <param name="deliberate">A Bye: the friend chose to leave, so the host does not wait for it (its cards are still kept for a rejoin).</param>
+        void Remove(Peer p, string why, bool closeConn, string? failure = null, bool deliberate = false)
         {
             if (!_peers.Remove(p.ConnId)) return;
             if (p.HelloDone && Actions.Any(a => a.Player == p.Id))   // nobody left to answer: the friend's requests are dropped
@@ -641,13 +767,25 @@ namespace FusionMP.Core.Session
                 Actions.Clear();
                 foreach (var a in keep) Actions.Enqueue(a);
             }
+            if (p.HelloDone && Pauses.Any(a => a.Player == p.Id))
+            {
+                var keepP = Pauses.Where(a => a.Player != p.Id).ToArray();
+                Pauses.Clear();
+                foreach (var a in keepP) Pauses.Enqueue(a);
+            }
             string line = $"drop conn={p.ConnId} player={(p.HelloDone ? p.Id.ToString() : "-")} ({p.Name}): {why}";
             _log.Write(LogCat.NET, failure != null && p.HelloDone ? LogLevel.Warn : LogLevel.Info, line);
             if (closeConn) _server.Get(p.ConnId)?.Close(why);
             // Something that never got past Hello is not a lost player; it gets its own, separate incident budget.
             if (failure != null) _log.Incident(p.HelloDone ? failure : "stranger", line);
+            if (p.HelloDone) _pan?.Drop(p.Id);
             if (p.HelloDone)
             {
+                if (deliberate)
+                {
+                    Left.Enqueue(p.Name);
+                    while (Left.Count > 8) Left.Dequeue();
+                }
                 _players = BuildPlayers();
                 LogPlayers();
                 Broadcast();
@@ -656,8 +794,8 @@ namespace FusionMP.Core.Session
                     bool late = _level.IsLate(p.Id);
                     var saved = _level.Drop(p.Id);
                     if (saved != null && (!late || _restoring.Remove(p.Id))) _lost[p.Name] = saved;
-                    if (saved != null && !late) _waitingLost.Add(p.Name);
-                    _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: player {p.Id} ({p.Name}) gone mid-level" + (late ? " while picking" : "; waiting for it"));
+                    if (saved != null && !late && !deliberate) _waitingLost.Add(p.Name);
+                    _log.Write(LogCat.LEVEL, LogLevel.Info, $"level {_level.Seq}: player {p.Id} ({p.Name}) gone mid-level" + (late ? " while picking" : deliberate ? "; left on purpose, not waiting" : "; waiting for it"));
                     SendPickState();
                 }
                 if (_level != null && !_levelStarted && _level.InLevel.Contains(p.Id))

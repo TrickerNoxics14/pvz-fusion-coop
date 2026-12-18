@@ -10,24 +10,32 @@ namespace FusionMP.Core.Net
         public const int MaxPackets = 64;
     }
 
-    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8, Steer = 9, Select = 10, Upgrade = 11, Wheel = 12, Card = 13 }
+    /// <summary>WheelLoad: the wheelbarrow lifts plant EntityId into this friend's barrow; WheelUnload: it sets the carried
+    /// plant down on (Row, Col). The game's barrow is two uses, so are these (owner 2026-12-09).</summary>
+    public enum ActionKind : byte { Plant = 1, Shovel = 2, Collect = 3, Move = 4, Hammer = 5, Zombie = 6, Break = 7, Take = 8, Steer = 9, Select = 10, Upgrade = 11, WheelLoad = 12, Card = 13, WheelUnload = 14, Special = 15, TowerUpgrade = 16 }
 
     /// <summary>Friend to host: plant from a packet on a cell, shovel a plant (EntityId), collect a coin (EntityId) move a plant (EntityId) to a cell with the glove, swing the hammer at a world point (Col = x, Row = y, hundredths), or send a zombie of PlantType (a zombie type) into Row (I, Zombie).</summary>
     public sealed record ActionRequest(uint LevelSeq, ushort ReqId, ActionKind Kind, int PlantType, bool Extra, short Row, short Col, uint EntityId) : IMessage
     {
         public MsgType Type => MsgType.ActionRequest;
 
+        /// <summary>Tower defense: the way the friend's plant is to face (the game's Towards + 1); 0 = not said.</summary>
+        public byte Facing { get; init; }
+
         public void Write(BinaryWriter w)
         {
-            w.Write(LevelSeq); w.Write(ReqId); w.Write((byte)Kind); w.Write(PlantType); w.Write(Extra); w.Write(Row); w.Write(Col); w.Write(EntityId);
+            w.Write(LevelSeq); w.Write(ReqId); w.Write((byte)Kind); w.Write(PlantType); w.Write(Extra); w.Write(Row); w.Write(Col); w.Write(EntityId); w.Write(Facing);
         }
 
         public static ActionRequest Read(BinaryReader r)
         {
             uint seq = r.ReadUInt32(); ushort id = r.ReadUInt16();
             byte k = r.ReadByte();
-            if (k < 1 || k > 13) throw new FrameException("bad action kind " + k);
-            return new ActionRequest(seq, id, (ActionKind)k, r.ReadInt32(), Wire.ReadBool(r), r.ReadInt16(), r.ReadInt16(), r.ReadUInt32());
+            if (k < 1 || k > (byte)ActionKind.TowerUpgrade) throw new FrameException("bad action kind " + k);
+            var q = new ActionRequest(seq, id, (ActionKind)k, r.ReadInt32(), Wire.ReadBool(r), r.ReadInt16(), r.ReadInt16(), r.ReadUInt32());
+            byte facing = r.ReadByte();
+            if (facing > 4) throw new FrameException("bad facing " + facing);
+            return q with { Facing = facing };
         }
     }
 
@@ -100,6 +108,36 @@ namespace FusionMP.Core.Net
             if (b > (byte)Reason.HostBusy) throw new FrameException("bad reason " + b);
             return new ActionReply(seq, id, (Reason)b, r.ReadUInt32());
         }
+    }
+
+    /// <summary>Host to one friend: that friend's own recharge of one tool (owner 2026-12-09: a timer per player), as the
+    /// game started it on the host (Cd of FullCd; Cd >= FullCd = ready), and what its wheelbarrow carries (a plant type,
+    /// -1 = empty; only for the wheelbarrow). The friend's slot shows it and its game refuses a pick-up while it runs.</summary>
+    public sealed record ToolState(uint LevelSeq, ToolKind Tool, float FullCd, float Cd, int Carried) : IMessage
+    {
+        public MsgType Type => MsgType.ToolState;
+
+        public void Write(BinaryWriter w)
+        {
+            if (!Enum.IsDefined(typeof(ToolKind), Tool)) throw new ArgumentException("bad tool " + (int)Tool);
+            if (!Good(FullCd) || !Good(Cd)) throw new ArgumentException($"bad tool recharge {Cd} of {FullCd}");
+            if (Carried < -1) throw new ArgumentException("bad carried plant " + Carried);
+            w.Write(LevelSeq); w.Write((byte)Tool); w.Write(FullCd); w.Write(Cd); w.Write(Carried);
+        }
+
+        public static ToolState Read(BinaryReader r)
+        {
+            uint seq = r.ReadUInt32();
+            byte t = r.ReadByte();
+            if (!Enum.IsDefined(typeof(ToolKind), t)) throw new FrameException("bad tool " + t);
+            float full = r.ReadSingle(), cd = r.ReadSingle();
+            if (!Good(full) || !Good(cd)) throw new FrameException($"bad tool recharge {cd} of {full}");
+            int carried = r.ReadInt32();
+            if (carried < -1) throw new FrameException("bad carried plant " + carried);
+            return new ToolState(seq, (ToolKind)t, full, cd, carried);
+        }
+
+        static bool Good(float v) => float.IsFinite(v) && v >= 0f;
     }
 
     /// <summary>Host to friend: that friend's packets (cooldowns, uses), the only source of the friend's cooldown display.</summary>

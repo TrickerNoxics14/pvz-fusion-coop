@@ -15,6 +15,9 @@ namespace FusionMP.Core.Tests
             public readonly Dictionary<(int, int), (int Type, int Owner)> Cells = new Dictionary<(int, int), (int, int)>();
             public readonly HashSet<uint> Plants = new HashSet<uint>(), Coins = new HashSet<uint>();
             public int Sun { get; set; } = 1000;
+            public byte Facing;
+            public void SetFacing(byte facing) => Facing = facing;
+            public Reason TowerUpgrade(uint id, int choice, int owner) { Commands.Add($"tower {id}:{choice}@{owner}"); return Reason.Ok; }
             public bool PlaceFails;
             public bool Occupied(int row, int col, int type) => Cells.ContainsKey((row, col));
             public bool Place(int row, int col, int type, int owner, int cost)
@@ -39,9 +42,13 @@ namespace FusionMP.Core.Tests
             public readonly System.Collections.Generic.List<string> Commands = new();
             public bool Steer(int rows, int columns) { Commands.Add($"steer {rows},{columns}"); return true; }
             public bool Select(uint id) { Commands.Add("select " + id); return true; }
-            public Reason Wheel(uint id, int row, int col, int owner) { Commands.Add($"wheel {id}>{row},{col}:{owner}"); return Reason.Ok; }
+            public Reason WheelAnswer = Reason.Ok;
+            public Reason WheelLoad(uint id, int owner) { Commands.Add($"load {id}:{owner}"); return WheelAnswer; }
+            public Reason WheelUnload(int row, int col, int owner) { Commands.Add($"unload {row},{col}:{owner}"); return WheelAnswer; }
             public Reason UseCard(int card, int type, int row, int col, int owner) { Commands.Add($"card {card}:{type}@{row},{col}:{owner}"); return Reason.Ok; }
             public Reason Upgrade(int card, int owner) { Commands.Add($"upgrade {card}:{owner}"); return card == 0 ? Reason.Ok : Reason.NoSun; }
+            public Reason SpecialAnswer = Reason.Ok;
+            public Reason UseSpecial(uint id, int kind, int owner) { Commands.Add($"special {id}:{kind}:{owner}"); return SpecialAnswer; }
             public int TakeDrop(uint id) => Drops.Remove(id, out var t) ? t : -1;
             public bool PlaceZombie(int row, int col, int type, int owner, int cost) { if (row > 4) return false; Zombies.Add($"{type}@{row}:{owner}"); Sun -= cost; return true; }
             public readonly List<string> Hits = new List<string>();

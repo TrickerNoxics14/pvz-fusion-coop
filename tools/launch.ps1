@@ -7,7 +7,7 @@
   set and no game process is running, and clears the flag and pids.json only after the restore succeeded.
   A copy is started only when it is complete (mod and testcopy.json present) and so cannot run against the owner's
   save; it must then report its save isolation as applied, or it is stopped again.
-  -Kill stops the processes recorded in pids.json and any game running out of <Root>\P1..P4.
+  -Kill stops the processes recorded in pids.json and any game running out of <Root>\P1..P6.
   -RegKey / -Root / -ProcessName exist so the logic can be tested against a scratch key and folder.
 #>
 [CmdletBinding()]
@@ -66,20 +66,20 @@ function Get-TrackedProcess($entry) {
 }
 function Get-GameProcesses { @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue) }
 
-# Pure: game processes running out of a test copy folder (<root>\P1..P4), recorded in pids.json or not.
+# Pure: game processes running out of a test copy folder (<root>\P1..P6), recorded in pids.json or not.
 # Nothing else under the root, and nothing with an unreadable path, counts.
 function Get-CopyProcesses($procs, [string]$gameName, [string]$root) {
     $base = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
     @($procs | Where-Object { $_ -and $_.ProcessName -eq $gameName -and $_.Path } | Where-Object {
         $full = [System.IO.Path]::GetFullPath($_.Path)
-        $full.StartsWith($base, [System.StringComparison]::OrdinalIgnoreCase) -and $full.Substring($base.Length) -match '^P[1-4]\\'
+        $full.StartsWith($base, [System.StringComparison]::OrdinalIgnoreCase) -and $full.Substring($base.Length) -match '^P[1-6]\\'
     })
 }
 
 # Why a copy must not be started (nothing = safe). Without the mod and its testcopy.json a copy is a normal game
 # that reads and writes the owner's real save.
 function Get-CopyProblems([string]$root, [string]$copy, $gameProcs, [string]$gameName) {
-    if ($copy -cnotmatch '^P[1-4]\z') { return "'$copy' is not a test copy name (P1..P4)" }
+    if ($copy -cnotmatch '^P[1-6]\z') { return "'$copy' is not a test copy name (P1..P6)" }
     $dir = Join-Path $root $copy
     foreach ($rel in 'PlantsVsZombiesRH.exe', 'version.dll', 'Mods\FusionMP.dll', 'UserData\FusionMP\testcopy.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $dir $rel) -PathType Leaf)) { "${copy}: missing $rel in $dir (make-test-copies.ps1, then deploy.ps1)" }

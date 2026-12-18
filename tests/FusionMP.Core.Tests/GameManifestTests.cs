@@ -42,6 +42,25 @@ namespace FusionMP.Core.Tests
         }
 
         [Test]
+        public static void GameManifest_SignedSecondVersionOfAFileIsAccepted()
+        {
+            using var g = Game();
+            string other = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("data v2")));
+            var also = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["PlantsVsZombiesRH_Data/level0"] = other };
+            var m = GameManifest.Read(GameManifest.Make(g.Root, g.Key, also), g.PublicPem);
+            Check.True(m != null && m.Check(g.Root).Clean, "the first version passes");
+            g.Put("PlantsVsZombiesRH_Data/level0", "data v2");
+            Check.True(m!.Check(g.Root).Clean, "the second, signed version passes");
+            g.Put("PlantsVsZombiesRH_Data/level0", "data v3");
+            Check.Equal("PlantsVsZombiesRH_Data/level0", string.Join(",", m.Check(g.Root).Changed));
+            // A second version the owner did not sign makes the whole list untrusted.
+            var json = Encoding.UTF8.GetString(GameManifest.Make(g.Root, g.Key, also)).Replace(other, new string('A', 64));
+            Check.True(GameManifest.Read(Encoding.UTF8.GetBytes(json), g.PublicPem) == null, "tampered second version refused");
+            // The main list is unchanged by the second versions (older launchers read only that part).
+            Check.True(GameManifest.Read(GameManifest.Make(g.Root, g.Key, also), g.PublicPem)!.Files.Count == 4, "files unchanged");
+        }
+
+        [Test]
         public static void GameManifest_ChangedMissingAndUnknownProgramsAreFound()
         {
             using var g = Game();

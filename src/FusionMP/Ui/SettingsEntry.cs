@@ -24,6 +24,7 @@ namespace FusionMP.Ui
                 // Its hooks wait until after the main menu when it was off at start (start-up work 2026-12-08): in now.
                 if (on) FusionMP.Level.GameHooks.FinishLater("All fusions");
             }),
+            new Option("FusionMP_LegacyCursors", "Legacy cursors: a dot follows friends' mouse (off: Replanted's co-op cursor on the cell they point at)", () => Prefs.LegacyCursors, on => Prefs.LegacyCursors = on),
             new Option("FusionMP_FriendsOwnPlants", "Friends bring their own plants when you host", () => Prefs.FriendsOwnPlants, on => Prefs.FriendsOwnPlants = on),
         };
 

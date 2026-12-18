@@ -6,7 +6,7 @@ namespace FusionMP
     {
         static MelonPreferences_Entry<string>? _name, _lastIp, _password, _joinPassword, _logLevel, _overlayKey;
         static MelonPreferences_Entry<int>? _port, _joinPort, _cursorColour;
-        static MelonPreferences_Entry<bool>? _overlayStartVisible, _allFusions, _friendsOwn;
+        static MelonPreferences_Entry<bool>? _overlayStartVisible, _allFusions, _friendsOwn, _legacyCursors;
 
         public static void Init()
         {
@@ -23,6 +23,7 @@ namespace FusionMP
             _allFusions = cat.CreateEntry("AllFusions", false);
             _friendsOwn = cat.CreateEntry("FriendsOwnPlants", false);
             _cursorColour = cat.CreateEntry("CursorColour", 0);
+            _legacyCursors = cat.CreateEntry("LegacyCursors", true);
             MelonPreferences.Save();
         }
 
@@ -38,6 +39,8 @@ namespace FusionMP
         public static bool OverlayStartVisible => _overlayStartVisible?.Value ?? false;
         /// <summary>This player's cursor colour (CursorColors); 0 = the colour of its player number.</summary>
         public static int CursorColour { get => _cursorColour?.Value ?? 0; set { if (_cursorColour != null) _cursorColour.Value = value; } }
+        /// <summary>How this player sees the others' pointers: on = the dot that follows the mouse (as always); off = a coloured square on the grid cell while they hold a card or tool.</summary>
+        public static bool LegacyCursors { get => _legacyCursors?.Value ?? true; set { if (_legacyCursors != null) _legacyCursors.Value = value; } }
         /// <summary>Host option: friends pick from their own unlocked plants; off, from the host's.</summary>
         public static bool FriendsOwnPlants { get => _friendsOwn?.Value ?? false; set { if (_friendsOwn != null) _friendsOwn.Value = value; } }
         /// <summary>Every fusion allowed, alone or while hosting (nothing unlocked in the save).</summary>

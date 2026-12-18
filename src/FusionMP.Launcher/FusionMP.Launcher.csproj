@@ -14,6 +14,7 @@
     <Compile Include="../FusionMP.Core/Update/AddOn.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Update/GameManifest.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Core\Launch\GameInstall.cs" LinkBase="Core" />
+    <Compile Include="..\FusionMP.Core\Launch\Downloader.cs" LinkBase="Core" />
     <Compile Include="../FusionMP.Core/IO/FileHashCache.cs" LinkBase="Core" />
     <Compile Include="..\FusionMP.Updater\PublicKey.cs" LinkBase="Core" />
   </ItemGroup>

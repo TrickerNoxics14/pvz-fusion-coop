@@ -138,7 +138,19 @@ class Challenges(play.Play):
         return row
 
     def leave_level(self):
-        self.call("P1", "to-menu")
+        try:
+            self.call("P1", "to-menu")
+        except RuntimeError as e:
+            if "not a board the mod entered" not in str(e):
+                raise
+            say(f"  note: {e}; using the game's own Main Menu button")
+            self.soft("main menu", lambda: self.call("P1", "main-menu"))
+            time.sleep(2.0)
+            if self.call("P1", "status").get("scene") != "MainMenu" and self.level("P1").get("gameStatus") != "OutGame":
+                # a level the mod did not enter has no card screen: leave as a player does, through the pause menu
+                for op in ("open", "quit", "confirm-quit"):
+                    self.soft("pause " + op, lambda op=op: self.call("P1", "guest-pause", op=op))
+                    time.sleep(1.5)
         self.wait_level("P2 back in the lobby", "P2", lambda v: v.get("phase") not in ("Picking", "Started") and v.get("gameStatus") != "Selecting", 30)
         time.sleep(2.5)
 
@@ -170,7 +182,8 @@ class Challenges(play.Play):
 
     def run(self, todo, win, allow_others, results):
         self.step(1)
-        cmd = base.pwsh(base.LAUNCH, "-Copies", "P1,P2") + (["-AllowOthers"] if allow_others else [])
+        floor = os.environ.get("FUSIONMP_MIN_FREE_GB")   # the memory floor the newer scenarios take (--min-free-gb)
+        cmd = base.pwsh(base.LAUNCH, "-Copies", "P1,P2") + (["-MinFreeGB", floor] if floor else []) + (["-AllowOthers"] if allow_others else [])
         code, _ = base.run_tool(cmd, base.LAUNCH_TIMEOUT_S, "launch", self.out)
         if code != 0:
             raise Failure(f"launch.ps1 refused or failed (exit {code})")

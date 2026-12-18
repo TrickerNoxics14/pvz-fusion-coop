@@ -27,7 +27,7 @@ namespace FusionMP.Core.Tests
             bool busy = true; var done = new List<(ushort Id, Reason Why)>();
             ActionReply Handle(byte who, ActionRequest q) => new ActionReply(q.LevelSeq, q.ReqId, busy ? Reason.HostBusy : Reason.Ok, 0);
             void Deliver(byte who, ActionRequest q, ActionReply r) => done.Add((q.ReqId, r.Reason));
-            retry.Hold(1, Tool(1), 0); retry.Hold(2, Tool(2, ActionKind.Wheel), 10);
+            retry.Hold(1, Tool(1), 0); retry.Hold(2, Tool(2, ActionKind.WheelLoad), 10);
             retry.Pump(100, Handle, Deliver);
             Check.True(done.Count == 0 && retry.Count == 2, "still waiting while the host holds something");
             busy = false;

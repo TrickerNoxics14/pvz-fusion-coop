@@ -32,10 +32,22 @@ namespace FusionMP.Core.Play
         bool Select(uint id);
         /// <summary>The Gods levels: presses the upgrade card at this place in the bank (shared sun).</summary>
         Reason Upgrade(int card, int owner);
+        /// <summary>Tower defense: an upgrade button (1, 2 or 3) on the tower with this id.</summary>
+        Reason TowerUpgrade(uint id, int choice, int owner) => Reason.Unsupported;
+        /// <summary>The facing that came with the request being handled (0 = none), for the plant it places or moves.</summary>
+        void SetFacing(byte facing) { }
         /// <summary>Plants from the host's card at this place in its bank, which must still show this plant.</summary>
         Reason UseCard(int card, int type, int row, int col, int owner);
-        /// <summary>The wheelbarrow: carries this plant to a cell. Ok, Cooling, Busy, Occupied or Refused; nothing changed unless Ok.</summary>
-        Reason Wheel(uint id, int row, int col, int owner);
+        /// <summary>The wheelbarrow's first use for this player: the game lifts this plant into the player's own barrow (it
+        /// leaves the lawn). Ok, Refused (no plant the barrow takes, or the barrow already carries one), Unsupported or
+        /// HostBusy; nothing changed unless Ok.</summary>
+        Reason WheelLoad(uint id, int owner);
+        /// <summary>The wheelbarrow's second use for this player: the game sets the carried plant down on this cell. Ok,
+        /// Occupied (it stays in the barrow, as in the game), Refused (nothing carried), Unsupported or HostBusy.</summary>
+        Reason WheelUnload(int row, int col, int owner);
+        /// <summary>A conveyor level's special card (belt number, FunctionCardType): the game's own click on it, once. Ok, or Refused
+        /// when it is gone, used already or not of that kind.</summary>
+        Reason UseSpecial(uint id, int kind, int owner);
     }
 
     /// <summary>What the host does with one friend request (plan 3b): exactly one reply, nothing changed unless Ok.</summary>
@@ -51,9 +63,24 @@ namespace FusionMP.Core.Play
             return l;
         }
 
-        public static ActionReply Handle(PacketBank bank, IPlayBoard board, ActionRequest q, int playerId, BeltDeal? belt = null)
+        /// <summary>The tool a request uses whose recharge is the player's own (owner 2026-12-09), or null: the glove's move,
+        /// the hammer's swing, the wheelbarrow's lift (a recharging barrow cannot be picked up; setting the load down needs
+        /// no new pick-up check). The shovel has no recharge in 4.2 (Shovel.Use never starts one).</summary>
+        public static ToolKind? ToolOf(ActionKind k) => k switch
         {
+            ActionKind.Move => ToolKind.Glove,
+            ActionKind.Hammer => ToolKind.Hammer,
+            ActionKind.WheelLoad => ToolKind.Wheel,
+            _ => null,
+        };
+
+        /// <summary>One request. <paramref name="tools"/>: each player's own tool recharges; a tool still recharging for this
+        /// player is refused (Cooling) before the lawn is touched.</summary>
+        public static ActionReply Handle(PacketBank bank, IPlayBoard board, ActionRequest q, int playerId, BeltDeal? belt = null, ToolTimers? tools = null)
+        {
+            board.SetFacing(q.Facing);
             ActionReply R(Reason r) => new ActionReply(q.LevelSeq, q.ReqId, r, q.EntityId);
+            if (tools != null && ToolOf(q.Kind) is ToolKind tool && !tools.Ready((byte)playerId, tool)) return R(Reason.Cooling);
             switch (q.Kind)
             {
                 case ActionKind.Plant when belt != null:   // a conveyor level: the request names a card on this player's belt
@@ -109,9 +136,15 @@ namespace FusionMP.Core.Play
                 case ActionKind.Move:
                     if (q.Row < 0 || q.Col < 0) return R(Reason.Refused);
                     return R(board.Move(q.EntityId, q.Row, q.Col, playerId));
+                case ActionKind.TowerUpgrade: return R(q.Col < 1 || q.Col > 3 ? Reason.Refused : board.TowerUpgrade(q.EntityId, q.Col, playerId));
                 case ActionKind.Upgrade: return R(q.Col < 0 ? Reason.Refused : board.Upgrade(q.Col, playerId));
-                case ActionKind.Wheel: return R(q.Row < 0 || q.Col < 0 ? Reason.Refused : board.Wheel(q.EntityId, q.Row, q.Col, playerId));
+                case ActionKind.WheelLoad: return R(board.WheelLoad(q.EntityId, playerId));
+                case ActionKind.WheelUnload: return R(q.Row < 0 || q.Col < 0 ? Reason.Refused : board.WheelUnload(q.Row, q.Col, playerId));
                 case ActionKind.Card: return R(q.Row < 0 || q.Col < 0 || q.EntityId > 255 ? Reason.Refused : board.UseCard((int)q.EntityId, q.PlantType, q.Row, q.Col, playerId));
+                case ActionKind.Special:   // a special card on the belt: the host's game clicks it once
+                    if (belt == null) return R(Reason.Unsupported);
+                    if (!BeltDeal.IsBelt(q.EntityId) || q.PlantType < 1 || q.PlantType > BeltPose.MaxKind) return R(Reason.Refused);
+                    return R(board.UseSpecial(q.EntityId, q.PlantType, playerId));
                 default: return R(Reason.Unsupported);
             }
         }

@@ -238,7 +238,9 @@ class Scenario:
         until(f"{copy} is refused and its lobby shows {text!r}", timeout_s, probe)
 
     def join(self, copy, password=PASSWORD, port=PORT):
+        port = rough_port(port)
         self.bots[copy].call("join", ip=IP, port=port, password=password)
+        rough_pc(self.bots[copy], copy)
 
     def saved_host_fields(self, copy):
         """The lobby's host port and password, read after reopening it so they come from the saved settings."""
@@ -476,6 +478,10 @@ def something_listens(port):
 
 # ---------------------------------------------------------------- cleanup
 
+# Error lines a scenario causes on purpose (its own planted fault), by their start; every other error still fails the run.
+EXPECTED_ERRORS = []
+
+
 def merge_logs(before, out_dir):
     """logmerge over the .jsonl files this run wrote. Returns a list of problems."""
     files = util.new_logs(before, util.snapshot_logs(ROOT, COPIES))
@@ -501,7 +507,7 @@ def merge_logs(before, out_dir):
             for line in f:
                 try:
                     entry = json.loads(line)
-                    if entry.get("lvl") == "Error":
+                    if entry.get("lvl") == "Error" and not str(entry.get("msg", "")).startswith(tuple(EXPECTED_ERRORS)):
                         errors.append(f"{os.path.relpath(path, ROOT)}: {entry.get('msg', '')[:200]}")
                 except (ValueError, AttributeError):
                     pass
@@ -511,6 +517,39 @@ def merge_logs(before, out_dir):
             say("    " + e)
         problems.append(f"{len(errors)} Error-level log entries in this run's logs; any error fails the run")
     return problems
+
+
+# Rough conditions for any scenario (2026-12-10), off unless asked:
+#   FUSIONMP_BADNET=home|far|wifi|awful   friends join through a relay (tools/bot/badnet.py) that adds that line's delay,
+#                                         jitter, lag spikes and bandwidth cap; the host stays on its own port.
+#   FUSIONMP_LOWEND=fps,hitchMs,hitchEveryMs,cores   every joining copy runs as a weak PC (bot op "lowend").
+_relays = {}
+
+
+def rough_port(port):
+    name = os.environ.get("FUSIONMP_BADNET", "").strip()
+    if not name or name == "none":
+        return port
+    import badnet
+    if port not in _relays:
+        _relays[port] = badnet.Relay(port + 100, port, name).start()
+        p = _relays[port].profile
+        say(f"  [badnet] friends join through 127.0.0.1:{port + 100} -> {port}: '{name}' (one way {p.delay_ms:.0f} +- "
+            f"{p.jitter_ms:.0f} ms, spike {p.spike_ms:.0f} ms every ~{p.spike_every_s:.0f} s, cap {p.kbps or 'none'} kbps)")
+    return port + 100
+
+
+def rough_pc(bot, copy):
+    spec = os.environ.get("FUSIONMP_LOWEND", "").strip()
+    if not spec:
+        return
+    fps, hitch, every, cores = (int(x) for x in spec.split(","))
+    r = bot.call("lowend", fps=fps, hitchMs=hitch, hitchEveryMs=every, cores=cores)
+    say(f"  [lowend] {copy} runs as a weak PC: {r}")
+
+
+def rough_stats():
+    return {port: dict(r.stats) for port, r in _relays.items()}
 
 
 def cleanup(logs_before, out_dir):

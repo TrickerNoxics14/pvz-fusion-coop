@@ -49,7 +49,7 @@ namespace FusionMP.Level
             if (!catchUp || host == null) return UserText.Borrowing;
             bool ok = CatchUpApply.Run(host);
             State.Applied(ok);
-            return ok ? UserText.CaughtUp : GameHooks.AllSavesBlocked ? UserText.CatchUpRestart : UserText.CatchUpFailed;
+            return ok ? UserText.CaughtUp : GameHooks.AllSavesBlocked ? UserText.CatchUpRestart : FriendSave.LastFlushFailed ? UserText.SettingsNotSaved : UserText.CatchUpFailed;
         }
     }
 }

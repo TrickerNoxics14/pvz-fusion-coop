@@ -24,6 +24,48 @@ namespace FusionMP.TestMode
             if (dt <= 0f) return;
             float inst = 1f / dt;
             _fps = _fps <= 0f ? inst : _fps + (inst - _fps) * 0.1f;
+            ToolProbe.Frame();   // nothing unless a bot started a tool trace
+            IntroProbe.Frame();  // nothing until a Let's Rock mark
+            LowEndFrame();
+        }
+
+        // Test copies only (op "lowend"): a weak PC. A frame-rate cap, random freezes of a few hundred ms (a slow disk, a busy
+        // CPU, a background program), and fewer CPU cores. Off until a scenario asks; "lowend" with no args puts it all back.
+        static float _hitchMs, _hitchEveryS, _nextHitch;
+        static readonly System.Random _lowRng = new System.Random(7);
+        static int _hitches;
+        static IntPtr? _affinityBefore;
+
+        static void LowEndFrame()
+        {
+            if (_hitchMs <= 0f || _hitchEveryS <= 0f) return;
+            float now = Time.realtimeSinceStartup;
+            if (_nextHitch <= 0f) _nextHitch = now + (float)(_lowRng.NextDouble() * 2 * _hitchEveryS);
+            if (now < _nextHitch) return;
+            _nextHitch = now + (float)((0.5 + _lowRng.NextDouble()) * _hitchEveryS);
+            _hitches++;
+            System.Threading.Thread.Sleep((int)(_hitchMs * (0.5 + _lowRng.NextDouble())));
+        }
+
+        static object LowEnd(System.Text.Json.JsonElement args)
+        {
+            int fps = Int(args, "fps") ?? 0;
+            _hitchMs = Int(args, "hitchMs") ?? 0;
+            _hitchEveryS = (Int(args, "hitchEveryMs") ?? 0) / 1000f;
+            _nextHitch = 0f;
+            int cores = Int(args, "cores") ?? 0;
+            if (fps > 0) { QualitySettings.vSyncCount = 0; Application.targetFrameRate = fps; }
+            else Application.targetFrameRate = -1;
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            if (cores > 0)
+            {
+                _affinityBefore ??= proc.ProcessorAffinity;
+                long mask = 0; for (int i = 0; i < Math.Min(cores, Environment.ProcessorCount); i++) mask |= 1L << i;
+                proc.ProcessorAffinity = (IntPtr)mask;
+            }
+            else if (_affinityBefore != null) { proc.ProcessorAffinity = _affinityBefore.Value; _affinityBefore = null; }
+            return new Dictionary<string, object?> { ["fps"] = fps, ["hitchMs"] = _hitchMs, ["hitchEveryS"] = _hitchEveryS, ["cores"] = cores,
+                ["hitches"] = _hitches, ["affinity"] = (long)proc.ProcessorAffinity };
         }
 
         /// <summary>Runs f on the main thread and waits for it. On timeout the queued action is cancelled so it can never run late.</summary>
@@ -109,6 +151,23 @@ namespace FusionMP.TestMode
                     if (!Screenshot.WaitForFile(path, 5000)) throw new BotError("screenshot file did not appear within 5 s");
                     return new Dictionary<string, object?> { ["path"] = path };
                 }
+                case "find-text":   // test copies: shown texts containing "text": their path and each ancestor's components
+                {
+                    string needle = Str(args, "text") ?? throw new BotError("find-text needs text");
+                    return OnMain(() =>
+                    {
+                        var found = new List<object?>();
+                        foreach (var t in UnityEngine.Object.FindObjectsOfType<Il2CppTMPro.TMP_Text>())
+                        {
+                            if (t == null || t.text == null || !t.text.Contains(needle) || found.Count >= 12) continue;
+                            var chain = new List<string>();
+                            for (var tr = t.transform; tr != null; tr = tr.parent)
+                                chain.Add(tr.name + "[" + string.Join(",", tr.GetComponents<Component>().Select(c => c.GetIl2CppType().Name).Where(n => n != "Transform" && n != "RectTransform")) + "]");
+                            found.Add(new Dictionary<string, object?> { ["text"] = t.text.Length > 80 ? t.text.Substring(0, 80) : t.text, ["chain"] = chain });
+                        }
+                        return (object?)found;
+                    });
+                }
                 case "dump-ui":
                 {
                     string path = Str(args, "path") ?? throw new BotError("dump-ui needs path");
@@ -130,13 +189,25 @@ namespace FusionMP.TestMode
                         return (object?)new Dictionary<string, object?> { ["path"] = path, ["method"] = method };
                     });
                 }
+                case "belt-inspect": return OnMain(() => (object?)BeltInspect.Run());   // test copies: how each belt card is drawn
+                case "set-active":   // test copies: GameObject.SetActive on the object at a dump-ui path (visual experiments)
+                {
+                    string path = Str(args, "path") ?? throw new BotError("set-active needs path");
+                    bool on = Bool(args, "value") ?? throw new BotError("set-active needs value");
+                    return OnMain(() =>
+                    {
+                        var go = UiClick.Find(path) ?? throw new BotError("no object at " + path);
+                        go.SetActive(on);
+                        return (object?)new Dictionary<string, object?> { ["path"] = path, ["active"] = go.activeSelf };
+                    });
+                }
                 case "lobby-open": return OnMain(() => { LobbyScreen.Open(); return (object?)Status(); });
                 case "lobby-close": return OnMain(() => { LobbyScreen.Close(); return (object?)Status(); });
                 case "lobby-set":
                 {
                     // {"name":..,"hostPort":..,"hostPassword":..,"joinIp":..,"joinPort":..,"joinPassword":..}; any subset.
                     var kv = new List<(string, string)>();
-                    foreach (var k in new[] { "name", "hostPort", "hostPassword", "joinIp", "joinPort", "joinPassword", "allFusions", "friendsOwn", "cursorColour" })
+                    foreach (var k in new[] { "name", "hostPort", "hostPassword", "joinIp", "joinPort", "joinPassword", "allFusions", "friendsOwn", "cursorColour", "legacyCursors" })
                     {
                         string? v = Str(args, k) ?? (Int(args, k) is int n ? n.ToString() : null);
                         if (v != null) kv.Add((k, v));
@@ -150,14 +221,48 @@ namespace FusionMP.TestMode
                         FusionMP.Level.GameHooks.FinishLater("the bot");
                         return (object?)new Dictionary<string, object?> { ["fired"] = FusionMP.Level.GameHooks.Fired, ["failed"] = FusionMP.Level.GameHooks.Failed };
                     });
+                case "mouse-towards":
+                    return OnMain(() => (object?)new Dictionary<string, object?> { ["towards"] = (int)Il2Cpp.Mouse.Instance.plantTowards, ["holding"] = Il2Cpp.Mouse.Instance.theCardOnMouse != null, ["item"] = Il2Cpp.Mouse.Instance.theItemOnMouse != null, ["preview"] = Il2Cpp.Mouse.Instance.preview != null, ["plantType"] = (int)Il2Cpp.Mouse.Instance.thePlantTypeOnMouse });
+                case "prize-click":   // test copies, host: the game's own trophy click (PrizeMgr.Clicked) on every prize on screen
+                    return OnMain(() => { int n = 0; foreach (var p in UnityEngine.Object.FindObjectsOfType<Il2Cpp.PrizeMgr>()) if (p != null) { p.Clicked(); n++; } return (object?)new Dictionary<string, object?> { ["clicked"] = n }; });
+                case "tower-set":   // test copies: the tower defense counter (saved by the game's own save)
+                {
+                    int lv = Int(args, "level") ?? throw new BotError("tower-set needs level");
+                    return OnMain(() => { FusionMP.Level.RewardApply.TestSetTowerLevel(lv); return (object?)new Dictionary<string, object?> { ["towerLevel"] = Il2Cpp.GameAPP.towerLevel }; });
+                }
+                case "towers":   // test copies, tower defense: every tower with its step and facing
+                    return OnMain(() => (object?)new Dictionary<string, object?> { ["towers"] = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TowerPlant>()
+                        .Select(t => new Dictionary<string, object?> { ["type"] = (int)t.thePlantType, ["row"] = t.thePlantRow, ["col"] = t.thePlantColumn, ["up"] = (int)t.upgradeType, ["towards"] = (int)t.towards }).ToList() });
+                case "tower-click":   // the game's arrow on the tower at a cell (what a click on it shows), then the arrow pressed: its menu
+                {
+                    int tr = Int(args, "row") ?? throw new BotError("tower-click needs row"), tc = Int(args, "col") ?? throw new BotError("tower-click needs col");
+                    OnMain(() =>
+                    {
+                        var t = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TowerPlant>().FirstOrDefault(x => x.thePlantRow == tr && x.thePlantColumn == tc) ?? throw new BotError("no tower there");
+                        Il2Cpp.UpgradeArrow.SetArrow(t);
+                        return (object?)null;
+                    });
+                    Thread.Sleep(400);
+                    return OnMain(() => (object?)new Dictionary<string, object?> { ["opened"] = UnityEngine.Object.FindObjectOfType<Il2Cpp.UpgradeArrow>() is { } arrow && arrow.OnClick(Il2Cpp.Mouse.Instance) });
+                }
+                case "tower-select":   // a button of the open upgrade menu (1, 2 or 3)
+                {
+                    int which = Int(args, "which") ?? 1;
+                    return OnMain(() =>
+                    {
+                        var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.TowerUpgradeMenu>() ?? throw new BotError("no upgrade menu open");
+                        if (which == 1) menu.Select1(); else if (which == 2) menu.Select2(); else menu.Select3();
+                        return (object?)new Dictionary<string, object?> { ["ok"] = true };
+                    });
+                }
                 case "level-info": return OnMain(() => (object?)FusionMP.Level.GameCalls.ReadLevelInfo());
                 case "enter-level":
                 {
                     int type = Int(args, "type") ?? 0;
                     int number = Int(args, "number") ?? throw new BotError("enter-level needs number");
                     // Classic Adventure 1..45, challenge (1) and I-Zombie (2) levels (stage 3f probes).
-                    if (type == 0 ? number < 1 || number > 45 : (type != 1 && type != 2 && type != 3) || number < 0 || number > 400)
-                        throw new BotError("enter-level: type 0 with 1..45, or type 1/2 with 0..400");
+                    if (type == 0 ? number < 1 || number > 45 : (type != 1 && type != 2 && type != 3 && type != 9) || number < 0 || number > 400)   // 9: tower defense
+                        throw new BotError("enter-level: type 0 with 1..45, or type 1/2/3/9 with 0..400");
                     if (Volatile.Read(ref _probeRunning) == 1) throw new BotError("a probe is running");
                     return EnterLevel(type, number);
                 }
@@ -255,6 +360,20 @@ namespace FusionMP.TestMode
                             if (z != null && z.theStatus != Il2Cpp.ZombieStatus.Dying && !z.isMindControlled) { z.Die(); n++; }   // not your own side's
                         return (object?)new Dictionary<string, object?> { ["killed"] = n };
                     });
+                case "force-win": return OnMain(() => (object?)EndingProbe.ForceWin());   // test copies, host: the game's own win (BoardVictory.Win), then the trophy
+                case "force-lose": { string why = Str(args, "reason") ?? "A zombie entered your house!"; return OnMain(() => (object?)EndingProbe.ForceLose(why)); }   // test copies, host: the game's own lose screen
+                case "ending":   // test copies: op=state (default), press (what = retry, quit, restart, close), marks (intro and screen times), clear-marks
+                {
+                    string op = Str(args, "op") ?? "state";
+                    return OnMain(() =>
+                    {
+                        if (op == "press") return (object?)EndingProbe.Press(Str(args, "what") ?? "");
+                        if (op == "clear-marks") { IntroProbe.Clear(); return (object?)EndingProbe.State(); }
+                        if (op == "marks") return (object?)IntroProbe.Read();
+                        if (op == "pan-slow") { IntroProbe.Slow = (float)(Dbl(args, "value") ?? 1.0); return (object?)new Dictionary<string, object?> { ["panSlow"] = IntroProbe.Slow }; }
+                        return (object?)EndingProbe.State();
+                    });
+                }
                 case "survival-menu": return OnMain(() => { Il2Cpp.UIMgr.EnterSurvivalEMenu(); return (object?)Status(); });
                 case "library":   // every card on the card screen that is not in the bank: what a player can see and click
                     return OnMain(() =>
@@ -272,6 +391,12 @@ namespace FusionMP.TestMode
                         }
                         return (object?)new Dictionary<string, object?> { ["cards"] = list };
                     });
+                case "chooser": return OnMain(() => (object?)ChooserProbe.Read());   // card screen: cards per library page, waiting line and button rects
+                case "library-tab":   // card screen: show a library tab (normal, color, custom = CustomizeLib's 二创植物) or turn its page (page = next / last)
+                {
+                    string? tab = Str(args, "tab"); string? page = Str(args, "page");
+                    return OnMain(() => (object?)ChooserProbe.Tab(tab, page));
+                }
                 case "library-peek":
                 case "library-click":   // the click a player makes on a plant's library slot: the card on top there gets it
                     return OnMain(() =>
@@ -290,6 +415,9 @@ namespace FusionMP.TestMode
                         top.OnMouseDown();
                         return (object?)new Dictionary<string, object?> { ["extra"] = extra };
                     });
+                case "lowend":   // test copies: a weak PC (fps cap, random freezes, fewer cores); no args = back to normal
+                    if (!TestCopy.Active) throw new BotError("lowend is for test copies only");
+                    return OnMain(() => LowEnd(args));
                 case "stall":   // test copies: holds the game's frames, as a freeze would
                 {
                     int seconds = Int(args, "seconds") ?? 20;
@@ -321,27 +449,84 @@ namespace FusionMP.TestMode
                 }
                 case "level": return OnMain(() => (object?)BotLevel.Status());
                 case "lawn": return OnMain(() => (object?)FusionMP.Mirror.MirrorProbe.Lawn());
+                case "visuals":   // effect sync: this level's visual counts (host: sent, limited; friend: received, shown) and the hooks behind them
+                    return OnMain(() => (object?)new Dictionary<string, object?>
+                    {
+                        ["host"] = FusionMP.Mirror.HostVisuals.Counts(),
+                        ["friend"] = FusionMP.Mirror.FriendMirror.VisualCounts(),
+                        ["soundScopes"] = FusionMP.Mirror.SoundScope.Ready,
+                        ["hooks"] = FusionMP.Patches.Results.Where(kv => kv.Key.Contains("(mirror visuals)") || kv.Key.Contains("(sound scope)"))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                    });
+                case "boss-tree": return OnMain(() => (object?)SceneCensus.BossTree());   // every part of each Zomboss: shown, where
+                case "census":
+                {
+                    string? detail = Str(args, "detail");   // a name key prefix: what those objects are made of (leftover hunt)
+                    return OnMain(() => detail == null ? (object?)SceneCensus.Take() : SceneCensus.Detail(detail));
+                }   // missing effects: what this copy draws, by name
+                case "fog":   // effect sync: the fog manager of this level (none outside fog levels) and its blown-away timer
+                    return OnMain(() =>
+                    {
+                        var fog = Il2Cpp.FogMgr.Instance;
+                        if (fog == null) return (object?)new Dictionary<string, object?> { ["present"] = false };
+                        return (object?)new Dictionary<string, object?> { ["present"] = true, ["appearTime"] = Math.Round(fog.appearTime, 2), ["x"] = Math.Round(fog.transform.position.x, 2) };
+                    });
                 case "positions": return OnMain(() => (object?)new Dictionary<string, object?> { ["objects"] = FusionMP.Mirror.MirrorProbe.Positions(), ["strays"] = FusionMP.Mirror.MirrorProbe.Strays() });
                 case "bank": return OnMain(() => (object?)FusionMP.Play.PlayProbe.Bank());
+                case "packets":   // friend: the host's packets for this copy (type, extra, cost): the price check
+                    return OnMain(() => (object?)FusionMP.Play.FriendPlay.PacketsNow.Select(p => (object?)new Dictionary<string, object?> { ["type"] = p.Type, ["extra"] = p.Extra, ["cost"] = p.Cost }).ToList());
                 case "belt":
                 {
                     bool make = (Int(args, "make") ?? 0) != 0;
                     int type = Int(args, "type") ?? -1;
-                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Belt(make, type));
+                    bool special = (Int(args, "special") ?? 0) != 0;   // host: one special card now, by the game's own ElementCardEffect
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Belt(make, type, special));
                 }
                 case "point":
                 {
                     double px = Dbl(args, "x") ?? throw new BotError("point needs x"), py = Dbl(args, "y") ?? throw new BotError("point needs y");
                     return OnMain(() => { FusionMP.Play.PlayProbe.Hover((float)px, (float)py, stay: true); return (object?)new Dictionary<string, object?> { ["ok"] = true }; });
                 }
+                case "cursor-trace":   // frames: start recording that many frames of drawn cursors; without: read and clear
+                {
+                    int? n = Int(args, "frames");
+                    return OnMain(() =>
+                    {
+                        if (n != null) { FusionMP.Play.CursorView.Trace.Clear(); FusionMP.Play.CursorView.TraceLeft = n.Value; return (object?)new Dictionary<string, object?> { ["started"] = n }; }
+                        var got = new List<object?>(FusionMP.Play.CursorView.Trace); FusionMP.Play.CursorView.Trace.Clear();
+                        return new Dictionary<string, object?> { ["frames"] = got, ["left"] = FusionMP.Play.CursorView.TraceLeft };
+                    });
+                }
                 case "cursors": return OnMain(() => (object?)new Dictionary<string, object?> { ["cursors"] = FusionMP.Play.CursorView.Listing() });
                 case "fake-click":
                 {
                     double wx = Dbl(args, "x") ?? throw new BotError("fake-click needs x"), wy = Dbl(args, "y") ?? throw new BotError("fake-click needs y");
-                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Click((float)wx, (float)wy));
+                    int button = Int(args, "button") ?? 0;   // 0 left (default), 1 right
+                    if (button != 0 && button != 1) throw new BotError("fake-click button must be 0 or 1");
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Click((float)wx, (float)wy, button));
                 }
+                case "fake-key":   // test copies: Input.GetKeyDown(key) is true for one frame, as a real key press
+                {
+                    var key = KeyArg(args) ?? throw new BotError("fake-key needs key (a KeyCode number, a KeyCode name, or a digit 0-9)");
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.Key(key));
+                }
+                case "config":   // test copies: the in-memory damage-number toggle (set with value, read without); never saved
+                {
+                    string key = Str(args, "key") ?? throw new BotError("config needs key (damagePop)");
+                    bool? value = Bool(args, "value");
+                    return OnMain(() => (object?)FusionMP.TestMode.HotkeyProbe.ConfigOp(key, value));
+                }
+                case "hotkeys": return OnMain(() => (object?)FusionMP.TestMode.HotkeyProbe.Hotkeys());   // Q / W / T / F1 state of this copy's Board and HUD
+                case "pops": return OnMain(() => (object?)FusionMP.TestMode.HotkeyProbe.Pops());         // damage numbers: shown, skipped, sent, swallowed
+                case "tools": return OnMain(() => (object?)ToolProbe.Read());   // the in-level tools, the hand, the speed (read only)
+                case "tool-trace": { int? n = Int(args, "frames"); return OnMain(() => (object?)ToolProbe.Trace(n)); }
                 case "list-hover": return OnMain(() => { FusionMP.Level.PlayerListView.BotHover = Int(args, "row") ?? -1; return (object?)new Dictionary<string, object?> { ["row"] = FusionMP.Level.PlayerListView.BotHover }; });
                 case "play": return OnMain(() => (object?)FusionMP.Play.PlayStatus.Now());
+                case "plant-point":   // where a real click reaches the top plant of a tile (the game's raycast), for tool picks
+                {
+                    int row = Int(args, "row") ?? throw new BotError("plant-point needs row"), col = Int(args, "col") ?? throw new BotError("plant-point needs col");
+                    return OnMain(() => (object?)FusionMP.Play.PlayProbe.PlantPoint(row, col));
+                }
                 case "cell":
                 {
                     int row = Int(args, "row") ?? throw new BotError("cell needs row"), col = Int(args, "col") ?? throw new BotError("cell needs col");
@@ -379,7 +564,20 @@ namespace FusionMP.TestMode
                     return OnMain(() => (object?)new Dictionary<string, object?> { ["sent"] = FusionMP.Play.FriendPlay.BotMove((uint)id, row, col) });
                 }
                 case "continue-without": return OnMain(() => { var hs = Net.Host ?? throw new BotError("not hosting"); hs.ContinueWithout(); return (object?)new Dictionary<string, object?> { ["ok"] = true }; });
-                case "waiting": return OnMain(() => (object?)new Dictionary<string, object?> { ["for"] = Net.Host?.WaitingFor.ToArray() ?? Array.Empty<string>(), ["timeScale"] = UnityEngine.Time.timeScale });
+                case "waiting": return OnMain(() => (object?)new Dictionary<string, object?> { ["for"] = Net.Host?.WaitingFor.ToArray() ?? Array.Empty<string>(), ["timeScale"] = UnityEngine.Time.timeScale,
+                    ["notice"] = FusionMP.Level.LevelUi.NoticeText, ["left"] = Net.Host?.Left.Count, ["inLevel"] = Net.Host?.InLevel });
+                case "zuma": return OnMain(() => { Il2Cpp.UIMgr.EnterZuma(); return (object?)new Dictionary<string, object?> { ["ok"] = true }; });   // the game's own call
+                case "zuma-back":   // pops the Zuma screen off the game's stack (its Back button's effect); the scenario probes what it must call
+                    return OnMain(() =>
+                    {
+                        var ui = Il2Cpp.GameAPP.UIManager;
+                        bool up = FusionMP.Level.GameCalls.ScreenOpen(Il2Cpp.UIType.ZumaUI);
+                        if (up && ui != null) ui.PopTo(Il2Cpp.UIType.ZumaUI);
+                        if (up && ui != null && FusionMP.Level.GameCalls.ScreenOpen(Il2Cpp.UIType.ZumaUI)) ui.Pop();
+                        return (object?)new Dictionary<string, object?> { ["wasUp"] = up, ["stillUp"] = FusionMP.Level.GameCalls.ScreenOpen(Il2Cpp.UIType.ZumaUI) };
+                    });
+                case "menu-up": return OnMain(() => (object?)new Dictionary<string, object?> { ["status"] = Il2Cpp.GameAPP.theGameStatus.ToString(), ["menuUp"] = FusionMP.Level.GameCalls.MenuUp(), ["timeScale"] = UnityEngine.Time.timeScale });
+                case "drop-link": return OnMain(() => { var j = Net.Join ?? throw new BotError("not a friend"); j.DropLinkForTest(); return (object?)Status(); });
                 case "play-zombie":
                 {
                     int type = Int(args, "type") ?? throw new BotError("play-zombie needs type"), row = Int(args, "row") ?? throw new BotError("play-zombie needs row");
@@ -409,6 +607,16 @@ namespace FusionMP.TestMode
                         ui.PauseGame();   // as the host's own menu button; again resumes
                         return (object?)new Dictionary<string, object?> { ["status"] = Il2Cpp.GameAPP.theGameStatus.ToString(), ["timeScale"] = UnityEngine.Time.timeScale };
                     });
+                case "guest-pause":   // test copies: the game's pause menu on either copy (state, open, resume, settings, back, quit, confirm-quit, restart)
+                {
+                    string op = Str(args, "op") ?? "state";
+                    return OnMain(() => (object?)GuestPause(op));
+                }
+                case "card-menu":   // test copies: the card screen's Almanac, Main Menu question and the no-card strip
+                {
+                    string op = Str(args, "op") ?? "state";
+                    return OnMain(() => (object?)CardMenu(op));
+                }
                 case "travel-limited": return OnMain(() => (object?)FusionMP.Play.PlayProbe.TravelLimited());
                 case "recipes":
                 {
@@ -437,6 +645,12 @@ namespace FusionMP.TestMode
                     int row = Int(args, "row") ?? throw new BotError("checkbox needs row"), col = Int(args, "col") ?? throw new BotError("checkbox needs col"), type = Int(args, "type") ?? 0;
                     return OnMain(() => (object?)FusionMP.Play.PlayProbe.CheckBox(row, col, type));
                 }
+                case "drawn":   // real sync M0: what this copy draws (frames: start recording that many; read: the recorded frames; neither: this frame)
+                {
+                    int? frames = Int(args, "frames");
+                    bool read = (Int(args, "read") ?? 0) != 0;
+                    return OnMain(() => (object?)(frames != null ? DrawnProbe.Start(frames.Value) : read ? DrawnProbe.Read() : DrawnProbe.Capture()), 30000);
+                }
                 case "host-time": return OnMain(() => (object?)new Dictionary<string, object?> { ["hostMs"] = FusionMP.Mirror.AnimTrace.Now() });
                 case "shots-at":
                 {
@@ -456,7 +670,8 @@ namespace FusionMP.TestMode
                     string kind = Str(args, "kind") ?? throw new BotError("mirror-test-spawn needs kind (plant or zombie)");
                     int type = Int(args, "type") ?? throw new BotError("mirror-test-spawn needs type");
                     int row = Int(args, "row") ?? 2, col = Int(args, "col") ?? 1;
-                    return OnMain(() => (object?)FusionMP.Mirror.MirrorProbe.TestSpawn(kind, type, row, col, 9.9f));
+                    float x = (float)(Dbl(args, "x") ?? 9.9);   // a zombie's start x (world); default off the right edge
+                    return OnMain(() => (object?)FusionMP.Mirror.MirrorProbe.TestSpawn(kind, type, row, col, x));
                 }
                 case "pick":
                 case "unpick":
@@ -488,6 +703,22 @@ namespace FusionMP.TestMode
                     int row = Int(args, "row") ?? throw new BotError("box-world needs row"), col = Int(args, "col") ?? throw new BotError("box-world needs col");
                     return OnMain(() => { var m = Il2Cpp.Mouse.Instance ?? throw new BotError("no mouse"); return (object?)new Dictionary<string, object?> { ["x"] = m.GetBoxXFromColumn(col), ["y"] = m.GetBoxYFromRow(row) }; });
                 }
+                case "export-art":   // writes a plant's pictures as PNG files (type, folder), for artists
+                {
+                    int type = Int(args, "type") ?? throw new BotError("export-art needs type"); string folder = Str(args, "folder") ?? throw new BotError("export-art needs folder");
+                    return OnMain(() => (object?)ArtExport.Run(type, folder));
+                }
+                case "export-frames":   // every animation of a plant, frame by frame (type, folder, fps)
+                {
+                    int type = Int(args, "type") ?? throw new BotError("export-frames needs type"); string folder = Str(args, "folder") ?? throw new BotError("export-frames needs folder");
+                    float fps = (float)(Dbl(args, "fps") ?? 30);
+                    return OnMain(() => (object?)ArtExport.Frames(type, folder, fps));
+                }
+                case "find-sprites":   // loaded sprites by name (words, optional folder, max): lists them, writes PNGs when a folder is given
+                {
+                    string words = Str(args, "words") ?? throw new BotError("find-sprites needs words"); string? folder = Str(args, "folder"); int max = Int(args, "max") ?? 40;
+                    return OnMain(() => (object?)ArtExport.Find(words, folder, max));
+                }
                 case "plant-kinds": { int from = Int(args, "from") ?? 2000; return OnMain(() => (object?)BotLevel.PlantKinds(from)); }
                 case "progress": return OnMain(() => (object?)ProgressProbe.Read());
                 case "progress-set":
@@ -498,6 +729,17 @@ namespace FusionMP.TestMode
                 }
                 case "progress-save": return OnMain(() => (object?)ProgressProbe.Save());
                 case "progress-load": return OnMain(() => (object?)ProgressProbe.Load());
+                case "friend-setting":   // test copies: change a setting and save the way the options menu does
+                {
+                    string key = Str(args, "key") ?? throw new BotError("friend-setting needs key"); double val = Dbl(args, "value") ?? throw new BotError("friend-setting needs value");
+                    return OnMain(() => (object?)FriendProbe.Setting(key, val));
+                }
+                case "friend-loadout":   // test copies: save or delete a loadout the way the seed library does
+                {
+                    string op = Str(args, "op") ?? throw new BotError("friend-loadout needs op"); string lname = Str(args, "name") ?? throw new BotError("friend-loadout needs name");
+                    return OnMain(() => (object?)FriendProbe.Loadout(op, lname));
+                }
+                case "friend-saved": return OnMain(() => (object?)FriendProbe.Saved());
                 case "catchup":   // test copies: see or answer the question; fail / die = what goes wrong after the save
                 {
                     int? answer = Int(args, "answer");
@@ -554,6 +796,24 @@ namespace FusionMP.TestMode
                                 .OrderBy(i => choice.windows[i].transform.position.x).ToArray();
                             if (option < shown.Length) choice.SelectWindow(shown[option]);
                             return (object?)new Dictionary<string, object?> { ["sent"] = option < shown.Length, ["options"] = shown.Length };
+                        }
+                        var warn = UnityEngine.Object.FindObjectOfType<Il2Cpp.WarningMenu>();   // Odyssey Investment's mode box: 0 Casual, 1 Challenge
+                        if (warn != null && warn.gameObject.activeInHierarchy)
+                        {
+                            var bt = warn.transform.Find(option == 1 ? "Challenge" : "Normal");   // the button's own click, as a mouse click
+                            var ub = bt != null ? bt.GetComponent<Il2Cpp.UIButton>() : null;
+                            if (ub != null && ub.clickEvent != null) ub.clickEvent.Invoke();
+                            else if (option == 1) warn.EnableChallengeMode(); else warn.Cancel();
+                            return (object?)new Dictionary<string, object?> { ["sent"] = true, ["mode"] = option == 1 ? "challenge" : "casual" };
+                        }
+                        var invest = UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelInvestMenu>();   // Odyssey Investment's cards
+                        if (invest != null && invest.gameObject.activeInHierarchy && invest.options != null)
+                        {
+                            var ic = new List<Il2Cpp.TravelBuffOptionButton>();
+                            for (int i = 0; i < invest.options.Count; i++) if (invest.options[i] != null && invest.options[i].gameObject.activeInHierarchy) ic.Add(invest.options[i]);
+                            ic = ic.OrderBy(c => c.transform.position.x).ToList();
+                            if (option < ic.Count) invest.SelectBuff(ic[option]);
+                            return (object?)new Dictionary<string, object?> { ["sent"] = option < ic.Count, ["invest"] = ic.Count };
                         }
                         var menu = UnityEngine.Object.FindObjectOfType<Il2Cpp.TravelBuffMenu>();
                         var cards = UnityEngine.Object.FindObjectsOfType<Il2Cpp.TravelBuffOptionButton>().OrderBy(c => c.transform.position.x).ToArray();
@@ -740,6 +1000,199 @@ namespace FusionMP.TestMode
             }
             catch (Exception ex) { return "?" + ex.Message; }
         }
+        /// <summary>The pause menu as a player would use it: MENU, Resume, Settings and its Back, Main Menu and its Yes, Restart.
+        /// Each op returns the state after it.</summary>
+        static Dictionary<string, object?> GuestPause(string op)
+        {
+            var ui = Il2Cpp.GameAPP.UIManager;
+            var pm = Il2Cpp.PauseMenu.Instance;
+            int where = FusionMP.Play.GuestPauseMenu.Where();
+            var done = new Dictionary<string, object?> { ["op"] = op };
+            switch (op)
+            {
+                case "state": break;
+                case "open":   // the MENU button: on a friend it opens only while the host's menu is up
+                    (Il2Cpp.InGameUI.Instance ?? throw new BotError("no level")).PauseGame();
+                    break;
+                case "press-menu":   // the MENU button: on a friend a request to the host; on the host its own menu
+                    (Il2Cpp.InGameUI.Instance ?? throw new BotError("no level")).PauseGame();
+                    break;
+                case "press-esc":   // the Esc key as the game handles it
+                    if (where == 0) (Il2Cpp.InGameUI.Instance ?? throw new BotError("no level")).PauseGame();
+                    else
+                    {   // PauseMenu.Update -> BackToGame; Mouse.Update / IZBottomMenu.Update may also call EnterPauseMenu on the same key
+                        Il2Cpp.UIMgr.BackToGame();
+                        Il2Cpp.UIMgr.EnterPauseMenu();
+                    }
+                    break;
+                case "resume-click":   // the real Resume button: its UIButton click event, else its OnMouseUp
+                {
+                    if (where != 2) throw new BotError("the pause menu is not on top (where " + where + ")");
+                    // The in-level menu's Resume is a PauseMenu_Btn (OnMouseUp, as a real click); other menus use a UIButton.
+                    var go = pm?.backToGame ?? throw new BotError("no pause menu");
+                    var pb = go.GetComponent<Il2Cpp.PauseMenu_Btn>();
+                    if (pb != null) { pb.OnMouseUp(); done["pressed"] = "PauseMenu_Btn.OnMouseUp"; }
+                    else
+                    {
+                        var ub = go.GetComponent<Il2Cpp.UIButton>() ?? throw new BotError("backToGame has no PauseMenu_Btn or UIButton");
+                        if (ub.clickEvent != null) { ub.clickEvent.Invoke(); done["pressed"] = "clickEvent"; }
+                        else { ub.OnMouseUp(); done["pressed"] = "OnMouseUp"; }
+                    }
+                    MpLog.I.Info(FusionMP.Core.Logging.LogCat.LEVEL, "pause: bot resume click via " + done["pressed"]);
+                    break;
+                }
+                case "direct-enter":   // what IZBottomMenu.Update and Mouse.Update call
+                    Il2Cpp.UIMgr.EnterPauseMenu();
+                    break;
+                case "resume":   // the menu's Resume (backToGame)
+                    if (where != 2) throw new BotError("the pause menu is not on top (where " + where + ")");
+                    Il2Cpp.UIMgr.BackToGame();
+                    break;
+                case "almanac":   // the Almanac from the pause menu (its "back" pops it)
+                    if (where != 2) throw new BotError("the pause menu is not on top (where " + where + ")");
+                    Il2Cpp.UIMgr.EnterAlmanac();
+                    break;
+                case "settings":
+                    if (where != 2) throw new BotError("the pause menu is not on top (where " + where + ")");
+                    Il2Cpp.UIMgr.EnterOptionMenu();
+                    break;
+                case "back":   // a sub-screen's back: its own PopMenu
+                {
+                    var top = ui?.Peak();
+                    if (top == null || top.Count == 0 || top[0] == null) throw new BotError("no menu on top");
+                    if (pm != null && top[0].Pointer == pm.Pointer) throw new BotError("the pause menu itself is on top");
+                    done["popped"] = top[0].uIType.ToString();
+                    top[0].PopMenu();
+                    break;
+                }
+                case "quit":   // Main Menu: its UI button, else the game's own click handler
+                {
+                    var go = pm?.btnQuit ?? throw new BotError("no pause menu");
+                    var b = go.GetComponent<UnityEngine.UI.Button>();
+                    var pb = go.GetComponent<Il2Cpp.PauseMenu_Btn>();
+                    if (b != null) { b.onClick.Invoke(); done["pressed"] = "Button"; }
+                    else if (pb != null) { pb.OnMouseUp(); done["pressed"] = "PauseMenu_Btn " + pb.buttonNumber; }
+                    else throw new BotError("btnQuit has no button");
+                    break;
+                }
+                case "confirm-quit":   // the quit panel's Yes (BaseMenu.BackToMainMenu calls this)
+                    Il2Cpp.UIMgr.EnterMainMenu();
+                    break;
+                case "restart":   // the restart panel's Yes, called directly: must be blocked on a friend
+                {
+                    if (Net.Join == null) throw new BotError("restart is for a friend (it would restart the host's level)");
+                    var btn = pm != null ? pm.GetComponentInChildren<Il2Cpp.PauseMenu_Btn>(true) : UnityEngine.Object.FindObjectOfType<Il2Cpp.PauseMenu_Btn>();
+                    if (btn == null) throw new BotError("no PauseMenu_Btn to call Restart on");
+                    btn.Restart();
+                    break;
+                }
+                default: throw new BotError("guest-pause: unknown op " + op);
+            }
+            where = FusionMP.Play.GuestPauseMenu.Where();
+            pm = Il2Cpp.PauseMenu.Instance;
+            var layers = new List<string>();
+            var peak = ui?.Peak();
+            for (int i = 0; peak != null && i < peak.Count; i++) if (peak[i] != null) layers.Add(peak[i].uIType.ToString());
+            bool? Active(GameObject? g) => g == null ? (bool?)null : g.activeInHierarchy;
+            var c = Il2Cpp.GameAPP.config;
+            done["where"] = where;   // 2 on top, 1 under a sub-screen, 0 closed
+            done["top"] = string.Join("+", layers);
+            done["status"] = Il2Cpp.GameAPP.theGameStatus.ToString();
+            done["timeScale"] = Time.timeScale;
+            done["ours"] = FusionMP.Play.GuestPauseMenu.Ours;
+            done["lastAction"] = FusionMP.Play.GuestPauseMenu.LastAction.ToString();
+            done["strip"] = FusionMP.Play.GuestPauseMenu.StripShown;
+            done["hidden"] = FusionMP.Play.GuestPauseMenu.Hidden.ToArray();
+            done["askedWith"] = FusionMP.Play.GuestPauseMenu.AskedWith;
+            done["hooksOk"] = FusionMP.Play.GuestPauseMenu.HooksOk;
+            done["hostMenu"] = FusionMP.Mirror.FriendMirror.HostMenu;
+            done["hostPaused"] = FusionMP.Mirror.FriendMirror.HostPaused;
+            done["joined"] = Net.Join != null;
+            done["board"] = FusionMP.Level.GameCalls.BoardAlive();
+            done["buttons"] = pm == null || where == 0 ? null : new Dictionary<string, object?>
+            {
+                ["restart"] = Active(pm.btnRestart), ["checkRestart"] = Active(pm.checkRestart), ["quit"] = Active(pm.btnQuit),
+                ["save"] = Active(pm.save), ["almanac"] = Active(pm.btnLookAlmanac), ["resume"] = Active(pm.backToGame),
+            };
+            done["pausedBy"] = FusionMP.Play.GuestPauseMenu.PausedByText();
+            done["resumeText"] = FusionMP.Play.GuestPauseMenu.ResumeText();
+            done["armed"] = FusionMP.Play.GuestPauseMenu.Armed || FusionMP.Play.HostPauseShare.Armed;
+            var gsm = pm != null && where != 0 ? pm.GetComponentInChildren<Il2Cpp.GameSpeedMgr>(true) : null;
+            done["speedSlider"] = gsm != null ? gsm.gameObject.activeInHierarchy : (bool?)null;
+            done["gameSpeed"] = c != null ? c.gameSpeed : (float?)null;
+            done["hostPausedBy"] = (int)FusionMP.Mirror.FriendMirror.HostPausedBy;
+            done["owner"] = (int)FusionMP.Play.HostPauseShare.Owner;
+            done["reqSent"] = FusionMP.Play.GuestPauseMenu.RequestsSent;
+            done["music"] = c != null ? c.gameMusicVolume : (float?)null;
+            done["sound"] = c != null ? c.gameSoundVolume : (float?)null;
+            return done;
+        }
+
+        static Dictionary<string, object?> CardMenu(string op)
+        {
+            var done = new Dictionary<string, object?> { ["op"] = op };
+            switch (op)
+            {
+                case "state": break;
+                case "almanac-open":
+                    if (!FusionMP.Level.GameCalls.OnCardScreen()) throw new BotError("not on the card screen");
+                    Il2Cpp.UIMgr.EnterAlmanac();
+                    break;
+                case "almanac-close":
+                {
+                    int n = 0;
+                    while (n++ < 6)
+                    {
+                        var top = Il2Cpp.GameAPP.UIManager?.Peak();
+                        if (top == null || top.Count == 0 || top[0] == null || !FusionMP.Core.Level.CardScreenMenus.IsAlmanac((int)top[0].uIType)) break;
+                        top[0].PopMenu();
+                    }
+                    break;
+                }
+                case "main-menu":   // the card screen's own Main Menu button
+                {
+                    var go = UiClick.Find("CanvasUp/InGameUI(Clone)/BackToMenu") ?? throw new BotError("no Main Menu button on this screen");
+                    var ib = go.GetComponent<Il2Cpp.InGameBtn>();
+                    var b = go.GetComponent<UnityEngine.UI.Button>();
+                    if (ib != null) { ib.OnMouseUpAsButton(); done["pressed"] = "InGameBtn"; }
+                    else if (b != null) { b.onClick.Invoke(); done["pressed"] = "Button"; }
+                    else throw new BotError("BackToMenu has no button");
+                    break;
+                }
+                case "ask-leave": case "ask-stay": case "strip-leave":
+                    try { FusionMP.Level.LevelUi.BotPress(op); }
+                    catch (InvalidOperationException ex) { throw new BotError(ex.Message); }
+                    break;
+                default: throw new BotError("card-menu: unknown op " + op);
+            }
+            var names = new List<string>();
+            var types = FusionMP.Level.GameCalls.MenuTypesUp();
+            foreach (int t in types) names.Add(((Il2Cpp.UIType)t).ToString());
+            done["almanacUp"] = FusionMP.Level.GameCalls.AlmanacUp();
+            done["layers"] = names.ToArray();
+            done["status"] = Il2Cpp.GameAPP.theGameStatus.ToString();
+            done["onCardScreen"] = FusionMP.Level.GameCalls.OnCardScreen();
+            done["joined"] = Net.Join != null;
+            done["board"] = FusionMP.Level.GameCalls.BoardAlive();
+            done["askUp"] = FusionMP.Level.LevelUi.AskUp;
+            done["askText"] = FusionMP.Level.LevelUi.AskText;
+            done["strip"] = new Dictionary<string, object?> { ["text"] = FusionMP.Level.LevelUi.FrozenText, ["leave"] = FusionMP.Level.LevelUi.LeaveUp };
+            done["frozen"] = FusionMP.Level.JoinDriver.Frozen;
+            done["timeScale"] = Time.timeScale;
+            return done;
+        }
+
+        /// <summary>"key": a KeyCode number (49), a KeyCode name ("Alpha1", "Escape") or one digit ("1" = Alpha1).</summary>
+        static KeyCode? KeyArg(JsonElement a)
+        {
+            if (Int(a, "key") is int n) return Enum.IsDefined(typeof(KeyCode), n) ? (KeyCode)n : throw new BotError("no KeyCode " + n);
+            string? s = Str(a, "key");
+            if (s == null) return null;
+            if (s.Length == 1 && char.IsDigit(s[0])) return KeyCode.Alpha0 + (s[0] - '0');
+            if (Enum.TryParse<KeyCode>(s, true, out var k)) return k;
+            throw new BotError("no KeyCode named " + s);
+        }
+
         static string? Str(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         static int? Int(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int i) ? i : (int?)null;
         static double? Dbl(JsonElement a, string k) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double d) ? d : (double?)null;

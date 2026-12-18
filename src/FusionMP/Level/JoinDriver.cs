@@ -48,9 +48,109 @@ namespace FusionMP.Level
 
         static JoinSession? J => Net.Join;
 
+        // ---------------------------------------------------------------- the opening camera pan (2026-12-10)
+        // This copy's time stands still right after EnterGame (the game's own pan code runs on scaled time), until the host's
+        // moment. The game's code is untouched: only Time.timeScale is held, then given back.
+
+        static bool _held;
+        static float _heldAt, _heldScale = 1f;
+        /// <summary>How long a held copy waits for the host's moment before it goes on alone.</summary>
+        const float HeldWatchdogS = 15f;
+
+        public static bool Held => _held;
+
+        static void HoldPan(JoinSession j)
+        {
+            if (_held) return;
+            _held = true; _heldAt = Time.unscaledTime;
+            _heldScale = Time.timeScale > 0f ? Time.timeScale : 1f;
+            Time.timeScale = 0f;
+            FusionMP.TestMode.IntroProbe.PanHold();
+            MpLog.I.Info(LogCat.LEVEL, "joiner: opening pan held; telling the host");
+            j.SendPanReady();
+        }
+
+        static void ReleasePan(string why)
+        {
+            if (!_held) return;
+            _held = false;
+            _moveArmed = why == "the host's moment";   // the first camera move after this release is the second sync point
+            if (!GameCalls.MenuUp()) Time.timeScale = FusionMP.TestMode.IntroProbe.Scale(_heldScale);   // a pause menu keeps its own scale
+            FusionMP.TestMode.IntroProbe.Mark("pan_release");
+            MpLog.I.Info(LogCat.LEVEL, $"joiner: opening pan released ({why}) after {Time.unscaledTime - _heldAt:0.00} s, time back to {_heldScale}");
+        }
+
+        /// <summary>True while the pan is still held (the rest of the frame waits).</summary>
+        static bool HeldFrame(JoinSession j)
+        {
+            if (!GameCalls.MenuUp()) Time.timeScale = 0f;   // the game may have touched it; an open pause menu owns the scale
+            if (!GameCalls.BoardAlive()) { ReleasePan("board gone"); return false; }
+            // The watchdog runs whatever came from the host: a bad tick or a replayed level must not leave this copy standing still.
+            if (Time.unscaledTime - _heldAt > HeldWatchdogS) { MpLog.I.Warn(LogCat.LEVEL, "joiner: the host's moment for the pan never came; going on alone"); ReleasePan("watchdog"); return false; }
+            var pan = j.Pan;
+            if (pan != null && pan.LevelSeq == _seq)
+            {
+                if (j.Clock.HasSample && Core.Play.EndingTiming.PanTickBad(j.Clock.HostNowMs(Net.NowMs()), pan.Tick)) { MpLog.I.Warn(LogCat.LEVEL, $"joiner: the pan tick {pan.Tick} is too far ahead; going on alone"); ReleasePan("bad tick"); return false; }
+                if (pan.Tick == 0) { ReleasePan("the host does not hold"); return false; }
+                if (!j.Clock.HasSample) { ReleasePan("no clock sample"); return false; }
+                if (Core.Play.EndingTiming.PanDue(j.Clock.HostNowMs(Net.NowMs()), pan.Tick)) { ReleasePan("the host's moment"); return false; }
+                return true;
+            }
+            return true;
+        }
+
+        // ---------------------------------------------------------------- the camera's own move (second sync point, protocol 22)
+        // After the release the game waits its own time before the camera starts (InitBoard.StartInit). The first RightMoveCamera
+        // stands still here (time 0) until the host's PanMove tick; a PanMove that comes late is already past (go at once); one that
+        // never comes is waited for at most 1.5 s.
+
+        static bool _moveArmed, _moveHeld;
+        static float _moveAt, _moveScale = 1f;
+
+        public static bool MoveHeld => _moveHeld;
+
+        /// <summary>From the RightMoveCamera hook (before the game's code runs).</summary>
+        public static void OnCameraMove()
+        {
+            if (!_moveArmed) return;
+            _moveArmed = false;   // only the first call after the release counts
+            var j = J;
+            if (j == null || _held || _moveHeld || GameCalls.MenuUp() || !GameCalls.BoardAlive()) return;
+            _moveHeld = true; _moveAt = Time.unscaledTime;
+            _moveScale = Time.timeScale > 0f ? Time.timeScale : 1f;
+            Time.timeScale = 0f;
+            FusionMP.TestMode.IntroProbe.PanMoveHold();
+            MpLog.I.Info(LogCat.LEVEL, "joiner: opening pan camera held");
+            MoveHeldFrame(j);   // the host's tick may be here and past already: go at once
+        }
+
+        static void ReleaseMove(string why)
+        {
+            if (!_moveHeld) return;
+            _moveHeld = false;
+            if (!GameCalls.MenuUp()) Time.timeScale = _moveScale;   // a pause menu keeps its own scale
+            FusionMP.TestMode.IntroProbe.PanMoveRelease();
+            MpLog.I.Info(LogCat.LEVEL, $"joiner: opening pan camera let go ({why}) after {Time.unscaledTime - _moveAt:0.00} s, time back to {_moveScale}");
+        }
+
+        /// <summary>True while the camera is still held (the rest of the frame waits).</summary>
+        static bool MoveHeldFrame(JoinSession j)
+        {
+            if (!GameCalls.MenuUp()) Time.timeScale = 0f;
+            if (!GameCalls.BoardAlive()) { ReleaseMove("board gone"); return false; }
+            var mv = j.Move != null && j.Move.LevelSeq == _seq ? j.Move : null;
+            double hostNow = j.Clock.HasSample ? j.Clock.HostNowMs(Net.NowMs()) : 0;
+            var v = Core.Play.EndingTiming.PanMoveCheck(mv != null, j.Clock.HasSample, hostNow, mv?.Tick ?? 0, (Time.unscaledTime - _moveAt) * 1000.0);
+            if (v == Core.Play.PanMoveVerdict.Wait) return true;
+            if (v == Core.Play.PanMoveVerdict.GoBadTick) MpLog.I.Warn(LogCat.LEVEL, $"joiner: the camera tick {mv?.Tick} is too far ahead; going on alone");
+            if (v == Core.Play.PanMoveVerdict.GoTimeout) MpLog.I.Warn(LogCat.LEVEL, "joiner: the host's camera moment never came; going on alone");
+            ReleaseMove(v == Core.Play.PanMoveVerdict.Go ? "the host's moment" : v.ToString());
+            return false;
+        }
+
         static byte MyId => J?.MyId ?? 255;
 
-        static string HostName()
+        internal static string HostName()
         {
             var j = J;
             var p = j?.Players.FirstOrDefault(x => x.Id == 0);
@@ -164,7 +264,8 @@ namespace FusionMP.Level
             }
 
             var lv = j.Level;
-            // A level waits until this game is ready to mirror one (the patching right after the first join).
+            // A level waits until this game is ready to mirror one (the patching right after the first join, about 2 s). The host
+            // holds its opening pan for us meanwhile (PanGate, at most 10 s): this game loads, holds and says ready once patched.
             if (_s is S.Idle or S.Solo && lv.Enter != null && !FusionMP.Mirror.LogicBlocks.Applied) return;
             if (lv.Changes != _lastChanges)
             {
@@ -172,6 +273,9 @@ namespace FusionMP.Level
                 OnLevelChanged(j, lv);
                 if (_s == S.TearingDown) return;
             }
+
+            if (_held && HeldFrame(j)) return;
+            if (_moveHeld && MoveHeldFrame(j)) return;
 
             switch (_s)
             {
@@ -185,23 +289,23 @@ namespace FusionMP.Level
                     else if (HostPicked(lv.Enter))
                     {
                         if (GameCalls.OnCardScreen()) TakeHostCards(j, lv.Enter!);
+                        else if (lv.Enter!.LevelType == Core.Level.LevelEligibility.TowerType && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame)
+                        {
+                            // A tower level that started without a card screen: the host's cards, then wait for the host's start.
+                            TakeHostCards(j, lv.Enter!);
+                            EnterAwaitStart(j, "joiner: tower level without a card screen; the host's cards, waiting for the host's start");
+                        }
                     }
                     else if (lv.Enter != null && lv.Enter.LevelType == 1 && GameCalls.BoardAlive() && (Core.Level.LevelEligibility.IsVasebreaker(GameCalls.ReadFlags()) || Core.Level.LevelEligibility.Is2048(GameCalls.ReadFlags())))
                     {
                         // Vasebreaker and 2048 have no cards at all; Vasebreaker passes through the card screen's status for a moment.
                         if (Il2Cpp.GameAPP.theGameStatus != Il2Cpp.GameStatus.InGame) break;
-                        _s = S.AwaitStart;
-                        MpLog.I.Info(LogCat.LEVEL, "joiner: level without cards; frozen, waiting for the host's start");
-                        j.SendLoaded(true, "", GameCalls.ReadUnlocked());
-                        j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+                        EnterAwaitStart(j, "joiner: level without cards; frozen, waiting for the host's start");
                     }
                     else if (Core.Level.LevelEligibility.Trial && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame
                         && !GameCalls.ReadFlags().CanSelectCard)
                     {
-                        _s = S.AwaitStart;
-                        MpLog.I.Info(LogCat.LEVEL, "joiner: TRIAL level without a card pick; frozen, waiting for the host's start");
-                        j.SendLoaded(true, "", GameCalls.ReadUnlocked());
-                        j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+                        EnterAwaitStart(j, "joiner: TRIAL level without a card pick; frozen, waiting for the host's start");
                     }
                     else if (GameCalls.OnCardScreen()) OnCardScreen(j, lv);
                     else if (lv.Enter != null && lv.Enter.LevelType is 1 or 2 && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame
@@ -209,19 +313,13 @@ namespace FusionMP.Level
                         && !Core.Level.LevelEligibility.IsConveyor(GameCalls.ReadFlags()))   // the level puts its cards in the bank a moment after starting
                     {
                         // Hammer (3f): no card pick, the level is already running here: freeze now and tell the host.
-                        _s = S.AwaitStart;
-                        MpLog.I.Info(LogCat.LEVEL, "joiner: level without a card pick; frozen, waiting for the host's start");
-                        j.SendLoaded(true, "", GameCalls.ReadUnlocked());
-                        j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+                        EnterAwaitStart(j, "joiner: level without a card pick; frozen, waiting for the host's start");
                     }
                     else if (lv.Enter != null && lv.Enter.LevelType is 0 or 1 && GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame
                         && Core.Level.LevelEligibility.IsConveyor(GameCalls.ReadFlags()))
                     {
                         if (Il2Cpp.ConveyManager.Instance == null) break;   // the belt comes a moment after the start
-                        _s = S.AwaitStart;
-                        MpLog.I.Info(LogCat.LEVEL, "joiner: conveyor level; frozen, waiting for the host's start");
-                        j.SendLoaded(true, "", GameCalls.ReadUnlocked());
-                        j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
+                        EnterAwaitStart(j, "joiner: conveyor level; frozen, waiting for the host's start");
                     }
                     else if (GameCalls.BoardAlive() && Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame && lv.Enter?.LevelType is not (1 or 2))
                     {
@@ -243,7 +341,7 @@ namespace FusionMP.Level
                     // Blessings and Curses opens its difficulty menu the moment the level starts, and that menu pauses the
                     // game: the vote takes its place here, so the friend's own copy of it is dropped.
                     bool choiceUp = Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.Pause && j.Level.Enter is { } en
-                        && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(en.LevelType, en.LevelNumber) && FusionMP.Play.VoteUi.DropChoiceMenu();
+                        && FusionMP.Core.Level.LevelEligibility.ChoiceVotes(en.LevelType, en.LevelNumber) && (FusionMP.Play.VoteUi.DropChoiceMenu() | FusionMP.Play.VoteUi.DropModeMenu());
                     if (choiceUp || Il2Cpp.GameAPP.theGameStatus == Il2Cpp.GameStatus.InGame)
                     {
                         _s = S.Frozen;
@@ -308,7 +406,7 @@ namespace FusionMP.Level
             }
             if (lv.Phase == JoinPhase.Started && InCardPick && lv.Seq == _seq)
             {
-                _s = S.StartWaiting;
+                _s = S.StartWaiting; _startAskedAt = Time.unscaledTime;
                 TryStartNow();
                 return;
             }
@@ -323,6 +421,7 @@ namespace FusionMP.Level
 
         static void StartLoad(JoinSession j, Core.Net.LevelEnter e)
         {
+            ReleasePan("new level"); _moveArmed = false; ReleaseMove("new level");
             _seq = e.LevelSeq;
             if (GameCalls.BoardAlive() && !GameCalls.OwnBoard)
             {
@@ -358,6 +457,18 @@ namespace FusionMP.Level
                 LobbyScreen.OpenWithMessage(UserText.LevelOver);
             }
             finally { Bypass = false; }
+            // The host holds its pan for us: stand still until its moment (a level that failed to build is not held).
+            if (e.PanHold && _s == S.Loading && GameCalls.BoardAlive()) HoldPan(j);
+        }
+
+        /// <summary>A level with no card pick: frozen until the host starts. The strip with Leave shows at once.</summary>
+        static void EnterAwaitStart(JoinSession j, string why)
+        {
+            _s = S.AwaitStart;
+            MpLog.I.Info(LogCat.LEVEL, why);
+            LevelUi.ShowFrozen(UserText.WaitingForStart(HostName()));
+            j.SendLoaded(true, "", GameCalls.ReadUnlocked());
+            j.SendPicks(Array.Empty<Core.Level.Pick>(), true);
         }
 
         static void OnCardScreen(JoinSession j, JoinLevel lv)
@@ -390,7 +501,7 @@ namespace FusionMP.Level
 
         static bool HostPicked(Core.Net.LevelEnter? e) => e != null && Core.Level.LevelEligibility.HostPicks(e.LevelType, e.LevelNumber);
 
-        static float _cardsTakenAt;
+        static float _cardsTakenAt, _startAskedAt;
 
         /// <summary>The Gods levels: this copy's card screen gets the host's cards, in the host's order, then starts.</summary>
         static void TakeHostCards(JoinSession j, Core.Net.LevelEnter e)
@@ -470,15 +581,22 @@ namespace FusionMP.Level
         static void TryStartNow()
         {
             if (HostPicked(J?.Level.Enter) && Time.unscaledTime - _cardsTakenAt < 1.5f) return;   // the cards are still flying to the bank
-            if (!GameCalls.OnCardScreen())
+            // Endings 2026-12-10: this copy's camera move and Ready Set Plant start when the delayed host clock reaches the
+            // host's Let's Rock, like everything else the friend shows of the host's lawn (a latecomer's start has no tick).
+            var jn = J;
+            if (jn?.Level.Start is { StartTick: not 0 } st && jn.Clock.HasSample
+                && !Core.Play.EndingTiming.StartNow(jn.Clock.HostNowMs(Net.NowMs()), st.StartTick, (Time.unscaledTime - _startAskedAt) * 1000.0)) return;
+            var hold = CardScreenMenus.HoldFor(GameCalls.OnCardScreen(), GameCalls.AlmanacUp());
+            if (hold != StartHold.None)
             {
-                if (Time.unscaledTime - _startWaitLogged > 2f) { _startWaitLogged = Time.unscaledTime; MpLog.I.Info(LogCat.LEVEL, "joiner: start deferred: not on card screen (" + GameCalls.Brief() + ")"); }
+                if (Time.unscaledTime - _startWaitLogged > 2f) { _startWaitLogged = Time.unscaledTime; MpLog.I.Info(LogCat.LEVEL, "joiner: start deferred: " + (hold == StartHold.Almanac ? "the Almanac is open" : "not on card screen (" + GameCalls.Brief() + ")")); }
                 return;
             }
             var go = GameObject.Find("CanvasUp/InGameUI(Clone)/Bottom/SeedLibrary/StartGameButton");
             var btn = go != null ? go.GetComponent<Il2Cpp.StartGameBtn>() : null;
             if (btn == null) { MpLog.I.Error(LogCat.ERROR, "joiner: Let's Rock button not found; cannot start"); return; }
             MpLog.I.Info(LogCat.LEVEL, "joiner: starting with the host");
+            FusionMP.TestMode.IntroProbe.Mark("lets_rock");
             try { Bypass = true; btn.OnMouseUp(); }
             catch (Exception ex)
             {
@@ -493,7 +611,10 @@ namespace FusionMP.Level
 
         static void BoardLost()
         {
+            ReleasePan("board lost"); _moveArmed = false; ReleaseMove("board lost");
             FusionMP.Mirror.FriendMirror.End();
+            EndingShow.Reset();
+            FusionMP.Mirror.TrophyShow.Reset();
             FusionMP.Mirror.FriendMirror.Release();   // the board is already gone
             MpLog.I.Info(LogCat.LEVEL, "joiner: my level was closed from inside the game; leaving the session");
             _s = S.Idle; Seed = null;
@@ -506,7 +627,9 @@ namespace FusionMP.Level
 
         static void BeginTeardown(string? message, bool keepLevel = false)
         {
+            ReleasePan("teardown"); _moveArmed = false; ReleaseMove("teardown");
             FusionMP.Mirror.FriendMirror.End();
+            EndingShow.Reset();
             _endMessage = message; _keepLevel = keepLevel;
             FusionMP.Mirror.TrophyShow.Reset();
             GameHooks.JoinerTeardownPending = true;
@@ -520,15 +643,21 @@ namespace FusionMP.Level
                 try { err = GameCalls.TeardownOwnBoard(); }
                 finally { FusionMP.Mirror.LogicBlocks.MirrorCall = false; }
                 if (err != null) MpLog.I.Warn(LogCat.LEVEL, "joiner: teardown: " + err);
+                _teardownRefused = err != null;
             }
+            else _teardownRefused = false;
         }
+
+        /// <summary>The board clear was refused: it is not going away by itself, so the friend leaves the session
+        /// (below) instead of waiting on it forever.</summary>
+        static bool _teardownRefused;
 
         static void FinishTeardown()
         {
             PlantPool.Clear();
             if (GameCalls.BoardAlive())
             {
-                if (GameCalls.OwnBoard) return;   // still going away
+                if (GameCalls.OwnBoard && !_teardownRefused) return;   // still going away
                 // A board the mod did not create must never be torn down (research 5.2): leave the session instead of waiting forever.
                 MpLog.I.Warn(LogCat.LEVEL, "joiner: a board that is not the mod's is open; leaving the session");
                 GameHooks.JoinerTeardownPending = false;

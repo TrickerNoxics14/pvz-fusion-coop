@@ -112,6 +112,10 @@ namespace FusionMP.Core.Net
         /// <summary>While friends bring their own plants: the host's unlocked plants, for a friend who is behind.</summary>
         public int[] HostPlants { get; init; } = Array.Empty<int>();
 
+        /// <summary>The host holds the game's time at the start of the opening camera pan: every copy does the same, says PanReady
+        /// when it is built, and the host answers with PanAt (one moment on the host's clock for all).</summary>
+        public bool PanHold { get; init; }
+
         public void Write(BinaryWriter w)
         {
             w.Write(LevelSeq); w.Write(LevelType); w.Write(LevelNumber); w.Write(Seed); w.Write(MaxWave);
@@ -130,6 +134,7 @@ namespace FusionMP.Core.Net
             w.Write(Difficulty); w.Write(Round);
             LWire.Ints(w, Pool, LevelCaps.MaxUnlocked, "plant pool");
             LWire.Ints(w, HostPlants, LevelCaps.MaxUnlocked, "host plants");
+            Wire.WriteBool(w, PanHold);
         }
 
         public static LevelEnter Read(BinaryReader r)
@@ -150,7 +155,7 @@ namespace FusionMP.Core.Net
             for (int i = 0; i < forced.Length; i++) forced[i] = (r.ReadByte(), r.ReadInt32());
             int difficulty = r.ReadInt32(), round = r.ReadInt32();
             return new LevelEnter(seq, type, num, seed, max, waves, types, total, shares, forced, difficulty, round)
-                { Pool = LWire.Ints(r, LevelCaps.MaxUnlocked, "plant pool"), HostPlants = LWire.Ints(r, LevelCaps.MaxUnlocked, "host plants") };
+                { Pool = LWire.Ints(r, LevelCaps.MaxUnlocked, "plant pool"), HostPlants = LWire.Ints(r, LevelCaps.MaxUnlocked, "host plants"), PanHold = Wire.ReadBool(r) };
         }
     }
 
@@ -180,8 +185,12 @@ namespace FusionMP.Core.Net
     public sealed record LevelStart(uint LevelSeq, PlayerPicks[] Players) : IMessage
     {
         public MsgType Type => MsgType.LevelStart;
-        public void Write(BinaryWriter w) { w.Write(LevelSeq); LWire.Players(w, Players); }
-        public static LevelStart Read(BinaryReader r) => new LevelStart(r.ReadUInt32(), LWire.Players(r));
+
+        /// <summary>The host's clock (ms) at its Let's Rock; 0 = start at once (a latecomer). A friend runs its own start
+        /// (camera back, Ready Set Plant) once its delayed host clock reaches it, so the intro lines up with the mirrored lawn.</summary>
+        public uint StartTick { get; init; }
+        public void Write(BinaryWriter w) { w.Write(LevelSeq); LWire.Players(w, Players); w.Write(StartTick); }
+        public static LevelStart Read(BinaryReader r) => new LevelStart(r.ReadUInt32(), LWire.Players(r)) { StartTick = r.ReadUInt32() };
     }
 
     public sealed record LevelEnd(uint LevelSeq, LevelEndReason Reason) : IMessage

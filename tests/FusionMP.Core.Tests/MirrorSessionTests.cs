@@ -24,12 +24,15 @@ namespace FusionMP.Core.Tests
             return a;
         }
 
-        static List<IMessage> Drain(JoinSession j)
+        static List<IMessage> DrainAll(JoinSession j)
         {
             var l = new List<IMessage>();
             while (j.Mirror.Count > 0) l.Add(j.Mirror.Dequeue());
             return l;
         }
+
+        /// <summary>The mirror messages without the flush marks (their own test says where they go).</summary>
+        static List<IMessage> Drain(JoinSession j) => DrainAll(j).Where(m => m is not FlushMark).ToList();
 
         static EntitySample S(uint id, float x) => new EntitySample(id, EntityKind.Zombie, 0, 2, x, 1f, 270, 0, 0, 0);
 
@@ -66,6 +69,59 @@ namespace FusionMP.Core.Tests
             rig.Pump(() => { got.AddRange(Drain(a)); return got.Count >= 4; }, "four mirror messages");
             Check.True(got[0] is EntitySpawn && got[1] is StateBatch && got[2] is VisualBatch && got[3] is EntityDespawn,
                 "spawn, state, visual, despawn: " + string.Join(",", got.Select(x => x.Type)));
+        }
+
+        [Test]
+        public static void Mirror_Flush_MarkFirst_ThenSpawnsStatesAnimationsFullsVisualsDespawns()
+        {
+            // The mark says which host time the rest of the flush belongs to (a friend shows it when its delayed clock gets there);
+            // an animator's full state follows its spawn, the clock samples follow the states.
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            uint seq = rig.Host.LevelSeq;
+            var m = new HostMirror(rig.Host, rig.HostLog);
+            m.Spawn(new EntitySpawn(seq, 1, EntityKind.Zombie, 0, 2, -1, 9.9f, 1f, 0, 0));
+            m.Full(new AnimFullEntry(1, 1f, new[] { new AnimLayer(5, 0.5, 1f) }, new AnimParam[0]));
+            m.Anim(new AnimSample(1, 5, 0.5, true, 1f, 1f));
+            m.Visual(VisualEvent.Trigger(1, 42));
+            m.Changes(new[] { new EntityState(1, EntityState.Pos, 9.5f, 1f, 0, 0, 0, 0, 0, 0, 0, 0) });
+            m.Despawn(new EntityDespawn(seq, 1, DespawnReason.Died));
+            m.Flush(1234);
+            var got = new List<IMessage>();
+            rig.Pump(() => { got.AddRange(DrainAll(a)); return got.Count >= 7; }, "seven mirror messages");
+            Check.Equal("FlushMark,EntitySpawn,StateBatch,AnimBatch,AnimFull,VisualBatch,EntityDespawn", string.Join(",", got.Select(x => x.Type)), "order");
+            var mark = (FlushMark)got[0];
+            Check.True(mark.HostTick == 1234 && mark.LevelSeq == seq, "the mark names the flush's tick");
+            Check.True(((AnimBatch)got[3]).HostTick == 1234, "samples carry the tick too");
+        }
+
+        [Test]
+        public static void Mirror_Flush_NothingToSend_NoMark()
+        {
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            var m = new HostMirror(rig.Host, rig.HostLog);
+            m.Flush(5);   // nothing to send: not even a mark
+            m.Anim(new AnimSample(1, 7, 0.0, true, 1f, 1f));
+            m.Flush(6);
+            var got = new List<IMessage>();
+            rig.Pump(() => { got.AddRange(DrainAll(a)); return got.Count >= 2; }, "the second flush");
+            Check.Equal("FlushMark,AnimBatch", string.Join(",", got.Select(x => x.Type)));
+            Check.Equal(6u, ((FlushMark)got[0]).HostTick, "the only mark is the second flush's");
+        }
+
+        [Test]
+        public static void Mirror_Flush_AnimationsAreSplitToTheCaps()
+        {
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            var m = new HostMirror(rig.Host, rig.HostLog);
+            for (int i = 0; i < MirrorCaps.MaxBatch + 3; i++) m.Anim(new AnimSample((uint)i + 1, 7, 0.0, true, 1f, 1f));
+            m.Flush(5);
+            var got = new List<IMessage>();
+            rig.Pump(() => { got.AddRange(DrainAll(a)); return got.Count >= 3; }, "a mark and two batches");
+            Check.Equal("FlushMark,AnimBatch,AnimBatch", string.Join(",", got.Select(x => x.Type)));
+            Check.Equal(MirrorCaps.MaxBatch + 3, got.OfType<AnimBatch>().Sum(b => b.Samples.Length));
         }
 
         [Test]

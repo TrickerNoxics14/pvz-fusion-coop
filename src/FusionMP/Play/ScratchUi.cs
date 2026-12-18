@@ -26,6 +26,8 @@ namespace FusionMP.Play
         static string _sent = "";
         static bool _replaying, _applying, _failed;
         static bool _copy;   // _menu is our copy of the host's card (we opened it, we close it)
+        /// <summary>A scratch card is up on this copy (a friend's pause menu never opens over it).</summary>
+        internal static bool CardUp => _menu != null;
         /// <summary>Without these hooks the level is not shared.</summary>
         public static bool HooksOk { get; private set; }
         static float _timeScaleBefore;

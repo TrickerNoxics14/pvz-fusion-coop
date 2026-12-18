@@ -46,6 +46,44 @@ namespace FusionMP.Core.Tests
             Check.Equal(13, a.Belt.Dequeue().Cards[0].Type);
         }
 
+        /// <summary>Goes out as a BeltPose but its bytes are the reader's worst case (a NaN card x): what a buggy or old host could send.</summary>
+        sealed record BadBeltPoseBytes : IMessage
+        {
+            public MsgType Type => MsgType.BeltPose;
+            public void Write(System.IO.BinaryWriter w)
+            {
+                w.Write(0u); w.Write(1u); w.Write(0f); w.Write(0f); w.Write((ushort)1);
+                w.Write(1u); w.Write(float.NaN); w.Write((byte)0); w.Write((byte)0);
+            }
+        }
+
+        [Test]
+        public static void Play_BadBeltPose_IsDroppedAndLogged_ConnectionStays()
+        {
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            rig.Host.SendMirrorTo(1, new BadBeltPoseBytes());
+            rig.Host.SendBeltPose(1, new BeltPose(a.Level.Seq, 5, 1f, 0f, new[] { new BeltPoseCard(1, 2f, 0) }));
+            rig.Pump(() => a.BeltPoses.Count == 1, "the good pose after the bad one");
+            Check.True(a.State == JoinState.InLobby, "still connected to the host");
+            Check.Equal(5u, a.BeltPoses.Dequeue().HostTick);
+            Check.True(Has(rig.JoinLog, "bad belt pose"), "the drop was logged");
+        }
+
+        [Test]
+        public static void Play_ToolState_ReachesItsFriendOnly_InItsLevel()
+        {
+            // Owner 2026-12-09: each player's own tool recharge; the host tells only that player.
+            using var rig = new Rig();
+            var a = StartedLevel(rig);
+            rig.Host.SendTools(1, new ToolState(a.Level.Seq + 7, ToolKind.Glove, 10f, 0f, -1));   // an old or wrong level: dropped
+            rig.Host.SendTools(1, new ToolState(a.Level.Seq, ToolKind.Glove, 10f, 2.5f, -1));
+            rig.Pump(() => a.Tools.Count == 1, "tool state");
+            var t = a.Tools.Dequeue();
+            Check.True(t.Tool == ToolKind.Glove && t.Cd == 2.5f && t.FullCd == 10f, $"the glove's own recharge ({t})");
+            Check.Equal(0, a.Tools.Count);
+        }
+
         [Test]
         public static void Play_StaleOrUnstarted_RepliesStale()
         {

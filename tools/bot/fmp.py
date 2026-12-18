@@ -69,7 +69,9 @@ def _pwsh(*args):
 
 
 def launch(ids):
-    return _pwsh("-Copies", ",".join(ids))
+    # FUSIONMP_MIN_FREE_GB lowers launch.ps1's free-memory gate for one run (owner's OK needed when other games are open).
+    extra = ["-MinFreeGB", os.environ["FUSIONMP_MIN_FREE_GB"]] if os.environ.get("FUSIONMP_MIN_FREE_GB") else []
+    return _pwsh("-Copies", ",".join(ids), *extra)
 
 
 def kill():

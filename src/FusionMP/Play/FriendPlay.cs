@@ -27,11 +27,13 @@ namespace FusionMP.Play
         static readonly FriendPending _pending = new FriendPending();
         static uint _seq;
         static PacketState? _packets;
+        /// <summary>The host's packets for this friend, as the bot sees them (the card prices check).</summary>
+        internal static IReadOnlyList<Packet> PacketsNow => _packets?.Packets ?? (IReadOnlyList<Packet>)Array.Empty<Packet>();
         static float _packetsAt;
         static readonly HashSet<string> _warned = new HashSet<string>();
 
         /// <summary>The friend plays (mouse on, requests out): a started, mirrored level and every hook in place.</summary>
-        public static bool Active => _hooksOk && _seq != 0;
+        public static bool Active => _hooksOk && _seq != 0 && FusionMP.Level.EndingShow.OnScreen == null;   // not under the host's lose or award screen: nothing on the lawn behind it may be clicked
         /// <summary>Every friend-play hook attached: friends play (else they keep watching with a frozen mouse).</summary>
         public static bool HooksOk => _hooksOk;
 
@@ -45,13 +47,13 @@ namespace FusionMP.Play
             var failed = new List<string>();
             // Every hook is exclusive: a target whose native code other methods share is refused (the hook would run, and
             // return false, for them too). Required hooks fail friend play closed; a "not yet" hook only logs.
-            void Hook(Type t, string m, string pre, bool required)
+            void Hook(Type t, string m, string? pre, bool required, string? post = null, Type? owner = null)
             {
                 string name = t.Name + "." + m + " (friend play)";
                 MethodBase? target = null;
                 try { target = AccessTools.Method(t, m); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
-                var hm = new HarmonyMethod(typeof(FriendPlay).GetMethod(pre, BindingFlags.Static | BindingFlags.NonPublic));
-                if (Patches.TryPatch(h, target, name, hm, exclusive: true)) return;
+                HarmonyMethod? Hm(string? n) => n == null ? null : new HarmonyMethod((owner ?? typeof(FriendPlay)).GetMethod(n, BindingFlags.Static | BindingFlags.NonPublic));
+                if (Patches.TryPatch(h, target, name, Hm(pre), Hm(post), exclusive: true)) return;
                 requiredFailed(name);
                 if (required) failed.Add(name);
             }
@@ -65,12 +67,26 @@ namespace FusionMP.Play
             Hook(typeof(Mouse), "TryToSetZombieByCard", nameof(ZombiePre), false); yield return true;
             Hook(typeof(Mouse), "HammerClick", nameof(NotYetBoolPre), false); yield return true;
             Hook(typeof(Hammer), "Use", nameof(HammerPre), false); yield return true;
-            Hook(typeof(Wheel), "Use", nameof(WheelPre), true); yield return true;
+            // The blow of a swing (owner 2026-12-09): on a friend it must not land on the mirrored lawn (its own hammer's
+            // swing is the game's Use); on the host a friend's swing copy strikes there (HammerSwings).
+            Hook(typeof(Hammer), "AnimCrush", nameof(HammerSwings.CrushPre), false, nameof(HammerSwings.CrushPost), typeof(HammerSwings)); yield return true;
+            Hook(typeof(Wheel), "Use", nameof(WheelPre), true, nameof(WheelPost)); yield return true;
+            // The glove's and the wheelbarrow's pick: the game's own, by the cell when no ray reaches a mirrored plant.
+            Hook(typeof(Mouse), "TryToPickPlant", nameof(PickPre), false, nameof(PickPost)); yield return true;
+            Hook(typeof(Mouse), "GetPlantsOnMouse", null, false, nameof(PlantsOnMousePost)); yield return true;
             Hook(typeof(Mouse), "LeftClickWithSomeThing", nameof(LawnClickPre), false); yield return true;
+            // Slow mode (key 3 and the slow button) sets the time scale inline (ISIL SlowTrigger Update 053/058,
+            // OnMouseUpAsButton 048/055): a friend's time follows the host's (owner 2026-12-09: blocked on friends).
+            Hook(typeof(SlowTrigger), "Update", nameof(SlowPre), false); yield return true;
+            Hook(typeof(SlowTrigger), "OnMouseUpAsButton", nameof(SlowPre), false); yield return true;
             Hook(typeof(Mouse), "BilliardBall2", nameof(NotYetBoolPre), false); yield return true;
             Hook(typeof(Mouse), "DisassemblePlant", nameof(NotYetBoolPre), false); yield return true;
             Hook(typeof(ScaryPot), "Hitted", nameof(PotPre), false); yield return true;
             Hook(typeof(Mouse), "LeftClickWithNothing", nameof(EmptyHandPre), false); yield return true;
+            Hook(typeof(TowerUpgradeMenu), "Select1", nameof(TowerSelect1Pre), false); yield return true;
+            Hook(typeof(TowerUpgradeMenu), "Select2", nameof(TowerSelect2Pre), false); yield return true;
+            Hook(typeof(TowerUpgradeMenu), "Select3", nameof(TowerSelect3Pre), false); yield return true;
+            Hook(typeof(TowerUpgradeMenu), "Shoot", nameof(TowerShootPre), false); yield return true;
             _hooksOk = failed.Count == 0;
             MpLog.I.Info(LogCat.PATCH, _hooksOk ? "friend play hooks applied" : "friend play hooks failed (friends keep watching): " + string.Join(", ", failed));
         }
@@ -84,18 +100,22 @@ namespace FusionMP.Play
             if (!on)
             {
                 if (_seq != 0) End("level over");
-                if (j != null) { j.Replies.Clear(); j.Packets.Clear(); j.Belt.Clear(); j.Drops.Clear(); j.Upgrades.Clear(); }
+                if (j != null) { j.Replies.Clear(); j.Packets.Clear(); j.Belt.Clear(); j.BeltPoses.Clear(); j.Drops.Clear(); j.Upgrades.Clear(); j.Tools.Clear(); }
                 return;
             }
             if (_seq != j!.Level.Seq) Begin(j.Level.Seq);
 
             while (j.Packets.Count > 0) { _packets = j.Packets.Dequeue(); _packetsAt = Time.time; }
             while (j.Belt.Count > 0) FriendBelt.Take(j.Belt.Dequeue());
+            while (j.BeltPoses.Count > 0) FriendBelt.TakePose(j.BeltPoses.Dequeue());
             while (j.Upgrades.Count > 0) ShowUpgrades(j.Upgrades.Dequeue());
             while (j.Replies.Count > 0) OnReply(j.Replies.Dequeue());
+            while (j.Tools.Count > 0) OnTool(j.Tools.Dequeue());
+            HammerSwings.Frame();
             FriendBelt.Frame();
             while (j.Drops.Count > 0) FriendDrops.Take(j.Drops.Dequeue());
             Steer();
+            Hotkeys();
             uint picked = FriendDrops.NewlyHeld();
             if (picked != 0) Send(_pending.Take(_seq, picked, Net.NowMs()), $"take card {picked}");
 
@@ -122,6 +142,96 @@ namespace FusionMP.Play
 
         static readonly SteerQueue _steers = new SteerQueue();
 
+        // ---------------------------------------------------------------- hotkeys (co-op menus, goal 5)
+
+        /// <summary>The friend hid the HUD with the hide-UI key; the next level or the main menu must not stay hidden.</summary>
+        public static bool UiHidden => _uiHidden;
+        static bool _uiHidden;
+
+        /// <summary>The Board fields the game compares with zero before it lets W / T work (Board.Update steps 306-320).</summary>
+        static readonly int[] _altModeOffsets = { 586, 628, 642, 653, 655, 657, 663, 667 };
+        static bool _altNamesLogged;
+
+        static bool AltBoardMode(Board b)
+        {
+            if (!_altNamesLogged) { _altNamesLogged = true; LogAltModeFields(); }
+            foreach (int off in _altModeOffsets)
+                if (System.Runtime.InteropServices.Marshal.ReadByte(b.Pointer + off) != 0) return true;
+            return false;
+        }
+
+        /// <summary>The names of the eight board-mode fields at those offsets, for the log (ISIL names fields only by offset).</summary>
+        static void LogAltModeFields()
+        {
+            try
+            {
+                IntPtr cls = Il2CppInterop.Runtime.Il2CppClassPointerStore.GetNativeClassPointer(typeof(Board));
+                var found = new List<string>();
+                IntPtr iter = IntPtr.Zero, f;
+                while ((f = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_fields(cls, ref iter)) != IntPtr.Zero)
+                {
+                    int off = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(f);
+                    if (Array.IndexOf(_altModeOffsets, off) >= 0)
+                        found.Add(off + "=" + System.Runtime.InteropServices.Marshal.PtrToStringAnsi(Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_name(f)));
+                }
+                MpLog.I.Info(LogCat.INPUT, "friend hotkeys: board-mode fields " + string.Join(", ", found) + (found.Count == _altModeOffsets.Length ? "" : " (some offsets have no field name; read by offset)"));
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.INPUT, "friend hotkeys: field names: " + ex.Message); }
+        }
+
+        internal static CanvasGroup? GroupOf(Transform? t)
+        {
+            if (t == null || (UnityEngine.Object)t == null) return null;
+            var g = t.GetComponent<CanvasGroup>();
+            return g != null && (UnityEngine.Object)g != null ? g : null;
+        }
+
+        /// <summary>The game's own Q / W / T / F1 (Board.Update), which the friend's frozen Board never reaches. Reads and
+        /// changes only this copy's Board display fields and the HUD alpha; nothing is saved and nothing is sent.</summary>
+        static void Hotkeys()
+        {
+            try
+            {
+                var b = Board.Instance;
+                if (b == null || (UnityEngine.Object)b == null) return;
+                var acts = FriendHotkeys.Step(new HotkeyInput(
+                    Input.GetKeyDown(KeyCodeManager.ShowPlantHealth), Input.GetKeyDown(KeyCodeManager.ShowZombieHealth),
+                    Input.GetKeyDown(KeyCodeManager.ShowBulletDamage), Input.GetKeyDown(KeyCodeManager.HideUI),
+                    Input.GetKeyDown(KeyCode.R), AltBoardMode(b), !Active));
+                if (acts == HotkeyActions.None) return;
+                if ((acts & HotkeyActions.PlantHealth) != 0) b.ShowPlantHealth();
+                if ((acts & HotkeyActions.ZombieHealth) != 0) b.ShowZombieHealth();
+                if ((acts & HotkeyActions.BulletDamage) != 0) b.showBulletDamage = !b.showBulletDamage;
+                if ((acts & HotkeyActions.HideUi) != 0)
+                {
+                    var g = GroupOf(GameAPP.canvas);
+                    if (g != null)
+                    {
+                        float a = g.alpha == 1f ? 0f : 1f;
+                        g.alpha = a;
+                        var up = GroupOf(GameAPP.canvasUp);
+                        if (up != null) up.alpha = a;
+                        _uiHidden = a == 0f;
+                    }
+                }
+            }
+            catch (Exception ex) { if (_hotkeyErrors++ < 5) MpLog.I.Warn(LogCat.INPUT, "friend hotkeys: " + ex.Message); }
+        }
+
+        static int _hotkeyErrors;
+
+        static void RestoreUi()
+        {
+            if (!_uiHidden) return;
+            _uiHidden = false;
+            try
+            {
+                var g = GroupOf(GameAPP.canvas); if (g != null) g.alpha = 1f;
+                var up = GroupOf(GameAPP.canvasUp); if (up != null) up.alpha = 1f;
+            }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.INPUT, "friend hotkeys: restore the HUD: " + ex.Message); }
+        }
+
         /// <summary>The next waiting tap, once the host has answered the last one.</summary>
         static void SendSteer()
         {
@@ -139,7 +249,7 @@ namespace FusionMP.Play
 
         static void Begin(uint seq)
         {
-            _seq = seq; _wheelFrom = 0; _pending.Clear(); _steers.Clear(); _packets = null; _warned.Clear(); FriendBelt.Reset(); FriendDrops.Reset();
+            _seq = seq; _pickScope = false; _picked = null; _pending.Clear(); _steers.Clear(); _packets = null; _warned.Clear(); FriendBelt.Reset(); FriendDrops.Reset();
             MpLog.I.Info(LogCat.LEVEL, $"friend play: level {seq} on; my clicks go to the host as requests");
         }
 
@@ -155,7 +265,9 @@ namespace FusionMP.Play
                 if (m != null && c != null) { c.PutDown(); m.ClearItemOnMouse(true); MpLog.I.Info(LogCat.INPUT, $"friend play: card {c.theSeedType} put back at the end"); }
             }
             catch (Exception ex) { MpLog.I.Warn(LogCat.INPUT, "friend play: put back at the end: " + ex.Message); }
-            _seq = 0; _wheelFrom = 0; _pending.Clear(); _steers.Clear(); _packets = null; FriendBelt.Reset(); FriendDrops.Reset();
+            _seq = 0; _pickScope = false; _picked = null; _pending.Clear(); _steers.Clear(); _packets = null; FriendBelt.Reset(); FriendDrops.Reset();
+            HammerSwings.Reset();
+            RestoreUi();
         }
 
         static void OnReply(ActionReply r)
@@ -165,29 +277,36 @@ namespace FusionMP.Play
             Replies[r.Reason] = Replies.TryGetValue(r.Reason, out int n) ? n + 1 : 1;
             MpLog.I.Write(LogCat.INPUT, r.Reason == Reason.Ok ? LogLevel.Info : LogLevel.Warn, $"friend play: reply {r.ReqId} {q.Kind} type={q.PlantType}{(q.Extra ? "x" : "")} cell={q.Row},{q.Col} id={q.EntityId}: {r.Reason}");
             if (q.Kind == ActionKind.Take) { if (r.Reason == Reason.Ok) FriendDrops.Given(q.EntityId); else FriendDrops.Refused(q.EntityId); }
-            if (q.Kind == ActionKind.Plant && q.EntityId != 0 && FriendDrops.Count > 0)   // a card from a vase
+            // Which kind of card it was comes from the request's number, not from whether some card lies on the lawn.
+            bool lawnCard = q.Kind == ActionKind.Plant && BeltDeal.IsDropped(q.EntityId), beltCard = q.Kind == ActionKind.Plant && BeltDeal.IsBelt(q.EntityId);
+            if (lawnCard)   // a card from a vase
             {
                 if (r.Reason == Reason.Ok) FriendDrops.Used(q.EntityId);
                 else FriendDrops.SetDownHeld();
             }
-            else if (q.Kind == ActionKind.Plant) PutDown(q.PlantType, q.Extra);
-            if (q.Kind == ActionKind.Plant && q.EntityId != 0 && r.Reason == Reason.Ok && FriendDrops.Count == 0) FriendBelt.Used(q.EntityId);
-            if (q.Kind == ActionKind.Move && r.Reason == Reason.Ok) StartGloveCooldown();
+            else if (q.Kind == ActionKind.Plant) PutDown(q.PlantType, q.Extra, q.EntityId);
+            if (beltCard || q.Kind == ActionKind.Special) { if (r.Reason == Reason.Ok) FriendBelt.Used(q.EntityId); else FriendBelt.Restore(q.EntityId); }
+            // The glove's, hammer's and wheelbarrow's recharge come as this player's own ToolState (OnTool).
+            if (q.Kind == ActionKind.WheelLoad && r.Reason != Reason.Ok) EmptyBarrow("the host did not lift it: " + r.Reason);   // the game's lift ran here first
+            if (q.Kind == ActionKind.WheelUnload && r.Reason == Reason.Ok) EmptyBarrow("set down");
             if (q.Kind == ActionKind.Steer) { _steers.Done(r.Reason == Reason.Ok, Net.NowMs()); return; }   // retried quietly
             if (r.Reason != Reason.Ok)
                 Say(r.Reason == Reason.Cooling && q.Kind == ActionKind.Move ? UserText.GloveRecharging
-                    : r.Reason == Reason.Cooling && q.Kind == ActionKind.Hammer ? UserText.HammerRecharging : r.Reason == Reason.Cooling && q.Kind == ActionKind.Wheel ? UserText.WheelRecharging : UserText.PlayRefused(r.Reason), 2.5f);
+                    : r.Reason == Reason.Cooling && q.Kind == ActionKind.Hammer ? UserText.HammerRecharging : r.Reason == Reason.Cooling && q.Kind == ActionKind.WheelLoad ? UserText.WheelRecharging : UserText.PlayRefused(r.Reason), 2.5f);
             else if (LastText == UserText.PlayWaiting) Say("", 0f);
         }
 
-        /// <summary>The card of this request back in the bank, if the mouse still holds it (a right-click may have dropped it).</summary>
-        static void PutDown(int type, bool extra)
+        /// <summary>The card of this request back in the bank, if the mouse still holds it (a right-click may have dropped it, or
+        /// another card is in hand now: only the card of this request, by its number, is put down).</summary>
+        static void PutDown(int type, bool extra, uint card)
         {
             try
             {
                 var m = Mouse.Instance;
                 var c = m?.theCardOnMouse;
                 if (m == null || c == null || HostPlay.KeyOf(c) != type || c.isExtra != extra) return;
+                uint onMouse = FriendDrops.IdOf(c.Pointer) is uint d && d != 0 ? d : FriendBelt.IdOf(c.Pointer);
+                if (!BeltDeal.SameCard(card, onMouse)) return;   // the player has picked up another card since: that one stays in hand
                 c.PutDown();
                 m.ClearItemOnMouse(true);
             }
@@ -203,17 +322,45 @@ namespace FusionMP.Play
             LevelUi.ShowPlayText(text, seconds);
         }
 
-        static void Send(ActionRequest? q, string what)
+        /// <summary>True when the request left for the host.</summary>
+        static bool TowerSelect1Pre(TowerUpgradeMenu __instance) => TowerSelect(__instance, 1);
+        static bool TowerSelect2Pre(TowerUpgradeMenu __instance) => TowerSelect(__instance, 2);
+        static bool TowerSelect3Pre(TowerUpgradeMenu __instance) => TowerSelect(__instance, 3);
+
+        /// <summary>Tower defense: a friend's upgrade button asks the host; nothing is spent or upgraded here. The level and
+        /// facing arrive back with the host's tower state.</summary>
+        static bool TowerSelect(TowerUpgradeMenu menu, int choice)
         {
+            if (!Active) return true;
+            try
+            {
+                var plant = menu.plant;
+                if (plant != null && FusionMP.Mirror.FriendMirror.TryId(plant.Pointer, out var id))
+                    Send(_pending.TowerUpgrade(_seq, id, choice, Net.NowMs()), $"tower upgrade {choice} on {id}");
+                menu.Quit();
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: tower upgrade: " + ex); }
+            return false;
+        }
+
+        /// <summary>The menu's Shoot button works the tower itself: the host's towers do the shooting.</summary>
+        static bool TowerShootPre() => !Active;
+
+        static bool Send(ActionRequest? q, string what)
+        {
+            // Tower defense: the friend's own choice of direction goes with what it plants or moves.
+            if (q != null && q.Kind is ActionKind.Plant or ActionKind.Card or ActionKind.Move && Board.Instance != null && Board.Instance.boardTag.isTowerDefence && Mouse.Instance != null)
+                q = q with { Facing = (byte)((int)Mouse.Instance.plantTowards + 1) };
             var j = Net.Join;
-            if (q == null) { MpLog.I.Info(LogCat.INPUT, $"friend play: {what}: a request for it is still open; click ignored"); return; }
+            if (q == null) { MpLog.I.Info(LogCat.INPUT, $"friend play: {what}: a request for it is still open; click ignored"); return false; }
             if (j == null || !j.Request(q))
             {
                 _pending.OnReply(new ActionReply(q.LevelSeq, q.ReqId, Reason.Stale, q.EntityId));
                 MpLog.I.Warn(LogCat.INPUT, $"friend play: {what}: not sent (no started level)");
-                return;
+                return false;
             }
             RequestsSent++;
+            return true;
         }
 
         // ---------------------------------------------------------------- hooks (prefixes; false = the friend's game does nothing)
@@ -283,6 +430,17 @@ namespace FusionMP.Play
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: vase click: " + ex); return true; }
         }
 
+        /// <summary>A click on a special card of the conveyor belt (Element levels): the host clicks its own card (its effect happens
+        /// once, there, and reaches everyone). The card leaves this screen at once and comes back if the host refuses. Never run
+        /// here: a copy's own click would change only this belt.</summary>
+        internal static void UseSpecial(SpecialCard card)
+        {
+            uint id = FriendBelt.IdOf(card.Pointer);
+            if (id == 0) { RefusedLocal++; Say(UserText.PlayNotYet, 2f); MpLog.I.Info(LogCat.INPUT, $"friend play: a special card not on the host's belt was clicked; refused here"); return; }
+            int kind = (int)card.theCardType;
+            if (Send(_pending.Special(_seq, id, kind, Net.NowMs()), $"special card {id} ({card.theCardType})")) FriendBelt.Planting(id, card);   // gone from this screen now; back if the host says no
+        }
+
         static bool PlantPre(Mouse __instance)
         {
             if (!Active) return !RefuseOutside("plant");
@@ -303,7 +461,10 @@ namespace FusionMP.Play
                     c.PutDown(); __instance.ClearItemOnMouse(true);
                     return false;
                 }
-                Send(_pending.Plant(_seq, HostPlay.KeyOf(c), c.isExtra, row, col, Net.NowMs(), FriendDrops.IdOf(c.Pointer) is uint drop && drop != 0 ? drop : FriendBelt.IdOf(c.Pointer)), $"plant {HostPlay.KeyOf(c)}{(c.isExtra ? "x" : "")} at {row},{col}");
+                bool dropped = FriendDrops.IdOf(c.Pointer) is uint drop && drop != 0;
+                uint belt = dropped ? 0 : FriendBelt.IdOf(c.Pointer);
+                bool sent = Send(_pending.Plant(_seq, HostPlay.KeyOf(c), c.isExtra, row, col, Net.NowMs(), dropped ? FriendDrops.IdOf(c.Pointer) : belt), $"plant {HostPlay.KeyOf(c)}{(c.isExtra ? "x" : "")} at {row},{col}");
+                if (sent && belt != 0) FriendBelt.Planting(belt, c);   // gone from this screen now; back if the host says no
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: plant click: " + ex); }
             return false;
@@ -385,25 +546,61 @@ namespace FusionMP.Play
             return false;
         }
 
-        static float _wheelUntil;   // a choice left standing is forgotten with its prompt
-        static uint _wheelFrom;   // the plant this friend chose for the wheelbarrow (0 = none)
+        // ---------------------------------------------------------------- the tools (owner 2026-12-09)
 
-        /// <summary>4.2's wheelbarrow, used as the game uses it: first on a plant, then on the cell to take it to. The
-        /// host does both; nothing moves here until it has.</summary>
+        /// <summary>Inside the game's own pick of the glove or the wheelbarrow on this copy: GetPlantsOnMouse may take the
+        /// cell's plants (<see cref="PlantsOnMousePost"/>).</summary>
+        static bool _pickScope;
+        /// <summary>The list the game picked from during that pick (Wheel.Use filters it in place: its first is the lifted plant).</summary>
+        static Il2CppSystem.Collections.Generic.List<Plant>? _picked;
+
+        /// <summary>Mouse.TryToPickPlant, the glove's first use: on a friend the game's own pick runs here, on the mirrored
+        /// lawn (the plant goes on the glove with its picture following the mouse, the game's refusals show); the placing is
+        /// then caught in <see cref="GlovePre"/> and sent to the host.</summary>
+        static void PickPre() { if (Active) { _pickScope = true; _picked = null; } }
+        static void PickPost() { _pickScope = false; _picked = null; }
+
+        /// <summary>GetPlantsOnMouse inside a friend's pick: a mirrored plant may answer no ray on this copy (as mirrored
+        /// zombies do not, <see cref="EmptyHandPre"/>; tools run 2026-12-09: the friend's glove picked nothing), so with no
+        /// plant under the pointer the plants of the pointer's cell are taken, top first as the game's list has them; the
+        /// game's own filters then choose among them.</summary>
+        static void PlantsOnMousePost(Mouse __instance, ref Il2CppSystem.Collections.Generic.List<Plant> __result)
+        {
+            if (!_pickScope || !Active) return;
+            try
+            {
+                if (__result == null || __result.Count == 0)
+                {
+                    int row = __instance.theMouseRow, col = __instance.theMouseColumn;
+                    var cell = HostPlay.CellPlants(row, col);
+                    var l = new Il2CppSystem.Collections.Generic.List<Plant>();
+                    for (int i = cell.Count - 1; i >= 0; i--) if (FriendMirror.TryId(cell[i].Pointer, out _)) l.Add(cell[i]);
+                    if (l.Count > 0)
+                    {
+                        __result = l;
+                        MpLog.I.Info(LogCat.INPUT, $"friend play: no ray hit a plant at {row},{col}; the cell's {l.Count} plant(s) offered to the game's pick");
+                    }
+                }
+                _picked = __result;
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: plants under the pointer: " + ex); }
+        }
+
+        /// <summary>4.2's wheelbarrow, two uses as in the game (owner 2026-12-09). Empty: the game's own lift runs on this
+        /// copy (its pick and filter and the picture on this barrow; the mirrored plant's death is blocked here) and the host
+        /// is asked to lift that plant into this player's own barrow (<see cref="WheelPost"/>). Loaded: the host is asked to
+        /// set it down on the cell; this copy places nothing (the barrow keeps its picture until the host answers). No time
+        /// limit; a right-click put-down keeps the load, as in the game.</summary>
         static bool WheelPre(Wheel __instance, Mouse mouse)
         {
             if (!Active) return !RefuseOutside("wheelbarrow");
             try
             {
                 int row = mouse.theMouseRow, col = mouse.theMouseColumn;
-                uint chosen = Time.unscaledTime < _wheelUntil ? _wheelFrom : 0; _wheelFrom = 0;
-                if (chosen == 0)
-                {
-                    foreach (var p in UnityEngine.Object.FindObjectsOfType<Plant>())
-                        if (p != null && p.thePlantRow == row && p.thePlantColumn == col && FriendMirror.TryId(p.Pointer, out uint id)) { _wheelFrom = id; break; }
-                    if (_wheelFrom != 0) { _wheelUntil = Time.unscaledTime + 8f; Say(UserText.WheelWhere, 8f); }
-                }
-                else { Say("", 0f); Send(_pending.Wheel(_seq, chosen, row, col, Net.NowMs()), $"wheelbarrow plant {chosen} to {row},{col}"); }
+                if (_pending.WheelOpen) { MpLog.I.Info(LogCat.INPUT, "friend play: wheelbarrow: the last use is not answered yet; click ignored"); Say(UserText.PlayWaiting, 1f); }
+                else if (__instance.thePlantType != PlantType.Nothing) Send(_pending.WheelUnload(_seq, row, col, Net.NowMs()), $"wheelbarrow: set {__instance.thePlantType} down on {row},{col}");
+                else { _pickScope = true; _picked = null; return true; }   // the game's own lift, here
+                // As the game's Use starts (Wheel.txt 066-072): the tool back to its slot, the mouse cleared.
                 __instance.PutDown();
                 mouse.ClearItemOnMouse(false);
             }
@@ -411,23 +608,109 @@ namespace FusionMP.Play
             return false;
         }
 
-        /// <summary>The friend's hammer swing: the host swings at the pointed spot; the friend puts its hammer back.</summary>
+        /// <summary>After the game's own lift on this copy: the host is asked to lift the same plant (by its mirror id).</summary>
+        static void WheelPost(Wheel __instance, Mouse mouse)
+        {
+            if (!_pickScope) return;
+            var picked = _picked;
+            _pickScope = false; _picked = null;
+            if (!Active) return;
+            try
+            {
+                if (__instance.thePlantType == PlantType.Nothing)
+                {
+                    MpLog.I.Info(LogCat.INPUT, $"friend play: wheelbarrow at {mouse.theMouseRow},{mouse.theMouseColumn}: the game lifted no plant");
+                    return;
+                }
+                // Wheel.Use filtered the list in place and lifted its first plant (ISIL Wheel.txt Use 117-123).
+                var p = picked != null && picked.Count > 0 ? picked[0] : null;
+                uint id = 0;
+                if (p == null || !FriendMirror.TryId(p.Pointer, out id)) { RefusedLocal++; EmptyBarrow("the lifted plant is not one of the host's"); return; }
+                int row = p.thePlantRow, col = p.thePlantColumn;
+                Send(_pending.WheelLoad(_seq, id, row, col, Net.NowMs()), $"wheelbarrow: lift plant {id} ({__instance.thePlantType}) at {row},{col}");
+                if (!_pending.WheelOpen) EmptyBarrow("the lift was not sent");
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: wheelbarrow lift: " + ex); }
+        }
+
+        /// <summary>This copy's barrow empty again (the host set the load down, or did not lift it): the game's picture goes.</summary>
+        static void EmptyBarrow(string why)
+        {
+            try
+            {
+                var w = HostTools.Own<Wheel>();
+                if (w == null || w.thePlantType == PlantType.Nothing) return;
+                if (w.plant != null) UnityEngine.Object.Destroy(w.plant);
+                w.plant = null; w.savedData = null; w.thePlantType = PlantType.Nothing;
+                MpLog.I.Info(LogCat.INPUT, "friend play: wheelbarrow empty (" + why + ")");
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: empty the wheelbarrow: " + ex); }
+        }
+
+        /// <summary>The host's barrow for this player carries another plant than this copy lifted (the host's put-back of a
+        /// wrong lift failed): the barrow takes the host's type, so the next use sets that plant down. The picture this copy
+        /// made is of the wrong plant and goes (the game's picture needs the live plant: CreatePlantPreview in Wheel.Use).</summary>
+        static void CarryAsHost(Wheel w, int carried)
+        {
+            MpLog.I.Warn(LogCat.INPUT, $"friend play: wheelbarrow shows {w.thePlantType}, the host says it carries {(PlantType)carried}");
+            if (w.plant != null) UnityEngine.Object.Destroy(w.plant);
+            w.plant = null; w.savedData = null; w.thePlantType = (PlantType)carried;
+        }
+
+        /// <summary>The friend's hammer swing: the host swings at the pointed spot with a copy of its hammer (HammerSwings). On
+        /// ordinary lawns this copy's own hammer swings there too, with the game's own Use (its blow, AnimCrush, is blocked
+        /// on a friend); on the hammer levels Use strikes at once, so there this copy only puts its hammer back.</summary>
+        /// <summary>A friend's slow mode: off (its time is the host's, FriendMirror sets it).</summary>
+        static bool SlowPre()
+        {
+            if (Net.Join == null) return true;
+            SlowBlocked++;
+            return false;
+        }
+        /// <summary>Slow-mode presses or frames refused on this friend (bot).</summary>
+        public static int SlowBlocked { get; private set; }
+
         static bool HammerPre(Hammer __instance, Mouse mouse)
         {
             if (!Active) return !RefuseOutside("hammer");
             try
             {
                 var cam = Camera.main;
+                int before = RequestsSent;
                 if (cam != null)
                 {
                     var w = cam.ScreenToWorldPoint(Input.mousePosition);
                     Send(_pending.Hammer(_seq, w.x, w.y, Net.NowMs()), $"hammer at ({w.x:0.00},{w.y:0.00})");
                 }
+                bool hammerLevel = Board.Instance != null && Board.Instance.boardTag.isHammerZombie;
+                if (RequestsSent > before && !hammerLevel) { HammerSwings.OwnSwing(); return true; }
                 __instance.PutDown();
                 mouse.ClearItemOnMouse(false);
             }
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: hammer: " + ex); }
             return false;
+        }
+
+        /// <summary>This player's own recharge of a tool, from the host (owner 2026-12-09): its slot shows it (the game's own
+        /// CDUpdate moves it on here) and the game's own OnClick refuses a pick-up while it runs.</summary>
+        static void OnTool(ToolState t)
+        {
+            try
+            {
+                InGameTool? tool = t.Tool switch
+                {
+                    ToolKind.Glove => HostTools.Own<Glove>(), ToolKind.Hammer => HammerSwings.Own(),
+                    ToolKind.Wheel => HostTools.Own<Wheel>(), _ => HostTools.Own<Shovel>(),
+                };
+                if (tool == null) { if (_warned.Add("tool" + t.Tool)) MpLog.I.Warn(LogCat.INPUT, $"friend play: no {t.Tool} here for its recharge"); return; }
+                tool.fullCD = t.FullCd;
+                tool.CD = Math.Min(t.Cd, t.FullCd);
+                tool.avaliable = t.Cd >= t.FullCd;
+                MpLog.I.Info(LogCat.INPUT, $"friend play: my {t.Tool}: {t.Cd:0.##} of {t.FullCd:0.##}" + (t.Tool == ToolKind.Wheel ? $", carries {t.Carried}" : ""));
+                if (t.Tool == ToolKind.Wheel && t.Carried < 0 && !_pending.WheelOpen) EmptyBarrow("the host says my barrow is empty");
+                else if (t.Tool == ToolKind.Wheel && t.Carried >= 0 && tool is Wheel w && (int)w.thePlantType != t.Carried) CarryAsHost(w, t.Carried);
+            }
+            catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: tool recharge: " + ex); }
         }
 
         /// <summary>I, Zombie: the friend's zombie card on a row; the host sends the zombie. Outside I, Zombie it stays
@@ -482,12 +765,6 @@ namespace FusionMP.Play
             catch (Exception ex) { MpLog.I.Error(LogCat.ERROR, "friend play: I, Zombie click: " + ex); return true; }
         }
 
-        static void StartGloveCooldown()
-        {
-            try { var g = UnityEngine.Object.FindObjectOfType<Glove>(); if (g != null) g.CD = 0f; }
-            catch (Exception ex) { MpLog.I.Warn(LogCat.INPUT, "friend play: glove cooldown: " + ex.Message); }
-        }
-
         /// <summary>Test copies: the glove request without the pick-up clicks (the click harness cannot drive the pick).</summary>
         public static bool BotMove(uint id, int row, int col)
         {
@@ -539,6 +816,15 @@ namespace FusionMP.Play
                 __instance.fullCD = p.FullCd;
                 __instance.CD = Math.Min(p.FullCd, p.Cd + Math.Max(0f, Time.time - _packetsAt));
                 __instance.usedTimes = p.Uses;
+                // The price is the host's too (Challenge mode raises it on the host's game only; the friend's game shows the
+                // plain price). The host's packet carries the price it charges; the card shows that, and the friend's sun check
+                // uses it, as the host's does (owner 2026-12-11).
+                if (p.Type >= 0 && p.Cost >= 0 && __instance.theSeedCost != p.Cost)
+                {
+                    __instance.theSeedCost = p.Cost;
+                    foreach (var t in __instance.GetComponentsInChildren<Il2CppTMPro.TMP_Text>(true))
+                        if (t != null && int.TryParse(t.text, out _)) t.text = p.Cost.ToString();
+                }
             }
             catch (Exception ex) { if (_warned.Add("cd")) MpLog.I.Warn(LogCat.INPUT, "friend play: cooldown: " + ex.Message); }
         }

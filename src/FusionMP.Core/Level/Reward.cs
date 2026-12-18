@@ -7,6 +7,10 @@ namespace FusionMP.Core.Level
         public const int LastLevel = 45;
 
         /// <summary>A challenge win marks that challenge only: there is no progress step.</summary>
+        /// <summary>Tower defense (game's own rule, measured 2026-12-12 on a test copy): winning the level that is the
+        /// current tower level moves the counter on by one and saves; a level below it changes nothing.</summary>
+        public static bool TowerAdvances(int level, int towerLevel) => level >= 0 && level == towerLevel;
+
         public static bool ForChallenge(int level, bool[] completed) => completed != null && level > 0 && level < completed.Length;
 
         public static (bool Mark, bool Advance) For(int level, bool[] completed, int current)

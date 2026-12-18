@@ -27,11 +27,24 @@ namespace FusionMP.Mirror
             public uint Id; public EntityKind Kind; public Il2CppObjectBase Obj = null!; public EntityState Last; public bool Sent;
             /// <summary>Player who placed it (plan 3b): HostPlay.PlacingOwner while the host plants for a friend, else 0.</summary>
             public byte Owner;
+            /// <summary>The type sent at its spawn when its Obj cannot tell (a helper's Transform: its name code; a magnet nut's
+            /// swallowed bullet: the bullet type in its name; review 2026-12-10). The hash uses it too.</summary>
+            public int? SpawnType; public short SpawnRow = -1;
             /// <summary>A plant's cell as last sent: the glove moves the same object to a new cell (stage 3e).</summary>
             public int Row = -1, Col = -1;
             /// <summary>A zombie whose Die ran: it is gone once its object is destroyed or hidden.</summary>
             public bool Dying;
+            // The animation clock (real sync M2): the animator, what was last sent of it, and when the next sample is due.
+            public Animator? An; public long AnimLookAt;
+            public bool AnimSent; public int AHash; public float ASpeed, AState; public bool ALoop; public double AU;
+            public long ANext, AFollow;
+            /// <summary>A new entity's animator whole goes out once the animator has run a frame (its own Awake and the random start
+            /// speed and phase are done by then).</summary>
+            public readonly FullRetry Full = new FullRetry(); public int SpawnFrame;
         }
+
+        /// <summary>The animation clock goes out at least this often, and on every state change (real sync M2: it was a second).</summary>
+        public const int AnimEveryMs = 250, AnimFollowUpMs = 100;
 
         static readonly EntityRegistry _ids = new EntityRegistry();
         static readonly Dictionary<uint, Tracked> _live = new Dictionary<uint, Tracked>();
@@ -65,6 +78,16 @@ namespace FusionMP.Mirror
             Hook(typeof(CreateZombie), "SetZombieWithMindControl", spawn); yield return true;
             Hook(typeof(CreateBullet), "SetBullet", spawn); yield return true;
             Hook(typeof(CreateItem), "SetCoin", spawn); yield return true;
+            {
+                string name = "CreateItem.SetCoin type (mirror coins)";
+                MethodBase? target = null;
+                try { target = AccessTools.Method(typeof(CreateItem), "SetCoin"); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
+                var pre = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(CoinPre), BindingFlags.Static | BindingFlags.NonPublic));
+                var fin = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(CoinFinal), BindingFlags.Static | BindingFlags.NonPublic));
+                // Optional: without it a money coin still goes out with the prefab's own number.
+                if (!Patches.TryPatch(h, target, name, pre, null, false, fin)) MpLog.I.Warn(LogCat.PATCH, name + " not attached: small coins show as big ones on friends");
+                yield return true;
+            }
             Hook(typeof(CreateMower), "SetMower", spawn); yield return true;
             Hook(typeof(GridItem), "SetGridItem", spawn); yield return true;
             Hook(typeof(Lawnf), "SetAward", spawn); yield return true;   // the win trophy (run B: the friend showed none); gone when destroyed (sweep)
@@ -77,6 +100,33 @@ namespace FusionMP.Mirror
                 var post = new HarmonyMethod(typeof(HostCapture).GetMethod(nameof(WavePost), BindingFlags.Static | BindingFlags.NonPublic));
                 if (!Patches.TryPatch(h, target, name, pre, post)) fail(name); yield return true;
             }
+            // Helpers (missing effects 2026-12-10): objects a plant puts on the lawn by itself (flies, a wingman, little squashes,
+            // the doom star, items). Noted when made, sent on the next frame (their place is set after Instantiate). Optional.
+            {
+                void Helper(Type t, string m, string fn, bool prefix = false, Type[]? args = null)
+                {
+                    string name = t.Name + "." + m + " (mirror helpers)";
+                    MethodBase? target = null;
+                    try { target = args == null ? AccessTools.Method(t, m) : AccessTools.Method(t, m, args); } catch (Exception ex) { MpLog.I.Warn(LogCat.PATCH, "lookup " + name + ": " + ex.Message); }
+                    var hm = new HarmonyMethod(typeof(HostCapture).GetMethod(fn, BindingFlags.Static | BindingFlags.NonPublic));
+                    if (!Patches.TryPatch(h, target, name, prefix ? hm : null, prefix ? null : hm)) MpLog.I.Warn(LogCat.PATCH, name + " not attached: friends do not see it");
+                }
+                Helper(typeof(LittleFly), "Awake", nameof(HelperMade)); yield return true;
+                Helper(typeof(IFVWingman), "Awake", nameof(HelperMade)); yield return true;
+                Helper(typeof(BigStar), "Awake", nameof(HelperMade)); yield return true;
+                Helper(typeof(LittleSquash), "Awake", nameof(HelperMade)); yield return true;
+                Helper(typeof(LittleCabbageSquash), "Start", nameof(HelperMade), prefix: true); yield return true;   // its Start crashes it
+                Helper(typeof(Bucket), "Start", nameof(HelperMade)); yield return true;
+                Helper(typeof(Fertilize), "Awake", nameof(HelperMade)); yield return true;
+                // Dr. Zomboss's fire and ice balls (ZombieBoss.AnimPutBall instantiates them directly; level 77, 2026-12-10).
+                Helper(typeof(ZombieBall), "Awake", nameof(HelperMade)); yield return true;
+                // The magnet nut's swallowed bullets: copies with every script destroyed (SearchBullet ISIL 273-300), sent as bullets.
+                Helper(typeof(MagnetSquashNut), "SearchBullet", nameof(NutSwallowed)); yield return true;
+                Helper(typeof(Il2CppZenGarden.GardenPrize), "Awake", nameof(HelperMade)); yield return true;
+                // FlyUpdate is compiled into its callers (never reached as a call): after them, the new fly is taken off the board.
+                Helper(typeof(CattailLour), "AttributeEvent", nameof(CattailMade)); yield return true;
+                Helper(typeof(CattailLour), "Supply", nameof(CattailMade)); yield return true;
+            }
             Hook(typeof(Plant), "Die", die); yield return true;
             Hook(typeof(Zombie), "Die", die); yield return true;
             Hook(typeof(Bullet), "Die", die); yield return true;
@@ -84,6 +134,103 @@ namespace FusionMP.Mirror
             Hook(typeof(CoinSun), "Die", die); yield return true;
             Hook(typeof(GridItem), "Die", die); yield return true;
         }
+
+        static readonly List<Transform> _helpersLater = new List<Transform>();
+        static void HelperMade(Component __instance)
+        {
+            if (Running && __instance != null && _helpersLater.Count < 256) _helpersLater.Add(__instance.transform);
+        }
+        static void NutSwallowed(MagnetSquashNut __instance)
+        {
+            if (!Running || __instance == null || __instance.projectiles == null) return;
+            foreach (var sp in __instance.projectiles)
+            {
+                var go = sp?.visual;
+                if (go == null || _ids.TryGet(go.transform.Pointer.ToInt64(), out _)) continue;
+                string name = HelperNames.Clean(go.name);
+                const string prefix = "MagnetSquashNut_";
+                if (!name.StartsWith(prefix)) continue;
+                string bt = name.Substring(prefix.Length);
+                int type;
+                if (Enum.TryParse<BulletType>(bt, out var parsed)) type = (int)parsed;
+                else if (!int.TryParse(bt, out type)) continue;
+                try { TrackAs(go.transform, EntityKind.Bullet, type, (short)__instance.thePlantRow); }
+                catch (Exception ex) { MpLog.I.Warn(LogCat.SPAWN, "mirror capture swallowed bullet: " + ex.Message); }
+            }
+        }
+
+        /// <summary>An object whose own components cannot say what it is: sent as <paramref name="kind"/> of <paramref name="type"/>.</summary>
+        static void TrackAs(Transform obj, EntityKind kind, int type, short row)
+        {
+            long key = obj.Pointer.ToInt64();
+            if (_ids.TryGet(key, out _)) return;
+            uint id = _ids.Assign(key, kind);
+            var t = new Tracked { Id = id, Kind = kind, Obj = obj, SpawnType = type, SpawnRow = row };
+            _live[id] = t;
+            NoteAnim(t);
+            t.Full.Arm(); t.SpawnFrame = Time.frameCount;
+            _mirror?.Spawn(SpawnOf(t, 0));
+            if (kind == EntityKind.Bullet) HostVisuals.NoteHeld(id, obj);   // its parts as the copy took them (round 3)
+        }
+
+        static void CattailMade(CattailLour __instance)
+        {
+            if (!Running || __instance == null || __instance.flyPrefab == null) return;
+            var b = Board.Instance;
+            if (b == null) return;
+            string clone = __instance.flyPrefab.name + "(Clone)";
+            var bt = b.transform;
+            for (int i = bt.childCount - 1, seen = 0; i >= 0 && seen < 64; i--, seen++)   // a new child is last
+            {
+                var c = bt.GetChild(i);
+                if (c != null && c.name == clone && !_ids.TryGet(c.Pointer.ToInt64(), out _) && !_helpersLater.Contains(c) && _helpersLater.Count < 256) _helpersLater.Add(c);
+            }
+        }
+
+        /// <summary>The helpers made since the last frame, now in place: tracked (one id each, the transform is the entity).</summary>
+        // The laser umbrella's beams (round 2): LaserUmbrella keeps one channel object per target (made from its theLight
+        // prefab under the board) in zombieChannels and plantChannels; the umbrellas are read four times a second.
+        static float _beamScan; static int _beamErrors;
+        static void FindBeams()
+        {
+            if (Time.unscaledTime < _beamScan) return;
+            _beamScan = Time.unscaledTime + 0.25f;
+            foreach (var t in _live.Values)
+            {
+                if (t.Kind != EntityKind.Plant) continue;
+                var lu = t.Obj.TryCast<LaserUmbrella>();
+                if (lu == null) continue;
+                foreach (var list in new[] { lu.zombieChannels, lu.plantChannels })
+                {
+                    if (list == null) continue;
+                    foreach (var ch in list)
+                    {
+                        var go = ch != null ? ch.gameObject : null;
+                        if (go == null) continue;
+                        var tr = go.transform;
+                        if (!_ids.TryGet(tr.Pointer.ToInt64(), out _) && !_helpersLater.Contains(tr) && _helpersLater.Count < 256) _helpersLater.Add(tr);
+                    }
+                }
+            }
+        }
+
+        static void TrackHelpers()
+        {
+            try { FindBeams(); } catch (Exception ex) { if (_beamErrors++ < 5) MpLog.I.Warn(LogCat.SPAWN, "mirror capture beams: " + ex.Message); }
+            if (_helpersLater.Count == 0) return;
+            foreach (var t in _helpersLater)
+            {
+                // A hidden helper is not sent (it would show on friends and never go); a beam may be off: its state says so.
+                try { if (t != null && (t.gameObject.activeInHierarchy || HelperNames.Clean(t.name) == "theLight")) Track(t, EntityKind.Helper, parent: 0); }
+                catch (Exception ex) { MpLog.I.Warn(LogCat.SPAWN, "mirror capture helper: " + ex.Message); }
+            }
+            _helpersLater.Clear();
+        }
+
+        /// <summary>The coin type the running SetCoin was asked for (-1 outside it): a money coin's spawn carries it.</summary>
+        static int _coinArg = -1;
+        static void CoinPre(int theItemType) => _coinArg = theItemType;
+        static void CoinFinal() => _coinArg = -1;
 
         static void SpawnPost(object __result)
         {
@@ -185,8 +332,13 @@ namespace FusionMP.Mirror
             var t = new Tracked { Id = id, Kind = kind, Obj = obj, Owner = kind == EntityKind.Plant ? FusionMP.Play.HostPlay.PlacingOwner : (byte)0 };
             _live[id] = t;
             NoteAnim(t);
+            t.Full.Arm(); t.SpawnFrame = Time.frameCount;
             if (obj.TryCast<Plant>() is Plant np) { t.Row = np.thePlantRow; t.Col = np.thePlantColumn; }
-            _mirror?.Spawn(SpawnOf(t, parent));
+            var spawn = SpawnOf(t, parent);
+            if (kind == EntityKind.Helper) t.SpawnType = spawn.EntityType;
+            _mirror?.Spawn(spawn);
+            // A cannon shot's shadow is moved by its own (on friends blocked) flight code: its pose is sent (round 3).
+            if (kind == EntityKind.Bullet && spawn.Flags == (ushort)BulletMoveWay.Cannon && obj.TryCast<Bullet>() is Bullet cb) HostVisuals.NoteShadowed(id, cb);
         }
 
         /// <summary>A plant now on another cell: friends drop the old one and get it again (same owner, new id).</summary>
@@ -196,7 +348,8 @@ namespace FusionMP.Mirror
             byte owner = old.Owner;
             Forget(old.Id, DespawnReason.Removed);
             uint id = _ids.Assign(p.Pointer.ToInt64(), EntityKind.Plant);
-            var t = new Tracked { Id = id, Kind = EntityKind.Plant, Obj = p, Owner = owner, Row = p.thePlantRow, Col = p.thePlantColumn };
+            var t = new Tracked { Id = id, Kind = EntityKind.Plant, Obj = p, Owner = owner, Row = p.thePlantRow, Col = p.thePlantColumn, SpawnFrame = Time.frameCount };
+            t.Full.Arm();
             _live[id] = t;
             NoteAnim(t);
             _mirror?.Spawn(SpawnOf(t, 0));
@@ -210,8 +363,8 @@ namespace FusionMP.Mirror
         {
             try
             {
-                if (t.Obj is Entity e && e.anim != null) { _animIds[e.anim.Pointer] = t.Id; _animOf[t.Id] = e.anim.Pointer; }
-                else if (t.Obj is Component c) { var a = c.GetComponentInChildren<Animator>(); if (a != null) { _animIds[a.Pointer] = t.Id; _animOf[t.Id] = a.Pointer; } }
+                var a = HostAnim.Find(t.Obj);
+                if (a != null) { t.An = a; _animIds[a.Pointer] = t.Id; _animOf[t.Id] = a.Pointer; }
             }
             catch { }
         }
@@ -248,10 +401,20 @@ namespace FusionMP.Mirror
                 case Zombie z: type = (int)z.theZombieType; row = (short)z.theZombieRow; flags = (ushort)(z.isMindControlled ? 1 : 0); break;
                 case Bullet b: type = (int)b.theBulletType; row = (short)b.theBulletRow; flags = (ushort)b._moveWay; break;
                 case CoinSun s: type = s.theCoinType; break;
+                // Silver, gold and diamond (missing effects 2026-12-10: they came out as sun on friends): the type SetCoin was
+                // asked for (the small 38 and 39 share the big coins' prefab and keep its number), else the coin's own.
+                case CoinMoney cm: type = _coinArg >= 0 ? _coinArg : cm.theCoinType; break;
                 case Mower m: type = (int)m.theMowerType; row = (short)m.theMowerRow; break;
                 case GridItem g: type = (int)g.theItemType; row = (short)g.theItemRow; col = (short)g.theItemColumn; var gr = g.TryCast<Grave>(); if (gr != null) flags = (ushort)gr.graveType; break;
                 case PrizeMgr pz: type = pz.fake ? 1 : 0; break;
             }
+            if (t.Kind == EntityKind.Helper)
+            {
+                type = HelperNames.Code(c.gameObject.name);
+                var zb = c.GetComponent<ZombieBall>();   // a boss ball's row: its sorting layer ("bullet" + row) on friends (review)
+                if (zb != null) row = (short)zb.theBallRow;
+            }
+            else if (t.SpawnType is int fixedType) { type = fixedType; row = t.SpawnRow; flags = EntitySpawn.HeldBullet; }   // a still copy: friends learn no speed from it
             return new EntitySpawn(_seq, t.Id, t.Kind, type, row, col, p.x, p.y, parent, flags, t.Owner);
         }
 
@@ -260,7 +423,7 @@ namespace FusionMP.Mirror
         {
             var c = (Component)(object)obj;
             var p = c.transform.position;
-            int hp = 0, a1 = 0, a2 = 0, hash = 0; ushort st = 0; sbyte row = 0; float animT = 0;
+            int hp = 0, a1 = 0, a2 = 0; ushort st = 0; sbyte row = 0;
             switch (obj)
             {
                 case Plant pl: hp = pl.thePlantHealth; a1 = pl.theLevel; a2 = pl.theShieldHealth; st = (ushort)(int)pl.theStatus; row = (sbyte)pl.thePlantRow; break;
@@ -269,16 +432,8 @@ namespace FusionMP.Mirror
                 case Mower m: row = (sbyte)m.theMowerRow; break;
                 case GridItem g: st = EntityState.GridItemStatus(g.gameObject.activeSelf); break;
             }
-            if (obj is Entity e)
-            {
-                try
-                {
-                    var a = e.anim;
-                    if (a != null && a.isActiveAndEnabled) { var s = a.GetCurrentAnimatorStateInfo(0); hash = s.fullPathHash; animT = s.normalizedTime % 1f; }
-                }
-                catch { }
-            }
-            return new EntityState(id, EntityState.AllMask, p.x, p.y, hp, a1, a2, st, hash, animT, row, 0f);
+            // The animation is not part of this state any more: it goes out as AnimBatch samples (AnimTick), for every kind.
+            return new EntityState(id, EntityState.AllMask, p.x, p.y, hp, a1, a2, st, 0, 0f, row, 0f);
         }
 
         public static EntitySample Sample(EntityState s, EntityKind kind, int type)
@@ -292,7 +447,6 @@ namespace FusionMP.Mirror
             if (a.Armor1 != b.Armor1) m |= EntityState.Armor1Bit;
             if (a.Armor2 != b.Armor2) m |= EntityState.Armor2Bit;
             if (a.Status != b.Status) m |= EntityState.StatusBit;
-            if (a.AnimHash != b.AnimHash) m |= EntityState.Anim;
             if (a.Row != b.Row) m |= EntityState.RowBit;
             return m;
         }
@@ -300,7 +454,7 @@ namespace FusionMP.Mirror
         static int TypeOf(Il2CppObjectBase o) => o switch
         {
             Plant p => (int)p.thePlantType, Zombie z => (int)z.theZombieType, Bullet b => (int)b.theBulletType,
-            CoinSun s => s.theCoinType, Mower m => (int)m.theMowerType, GridItem g => (int)g.theItemType, PrizeMgr pz => pz.fake ? 1 : 0, _ => 0,
+            CoinSun s => s.theCoinType, CoinMoney cm => cm.theCoinType, Mower m => (int)m.theMowerType, GridItem g => (int)g.theItemType, PrizeMgr pz => pz.fake ? 1 : 0, _ => 0,
         };
 
         /// <summary>I, Zombie: which rows still have their brain.</summary>
@@ -347,27 +501,52 @@ namespace FusionMP.Mirror
                 }
             }
             catch { }
-            var status = GameAPP.theGameStatus;
-            if (status == GameStatus.Pause || status == GameStatus.OpenOptions || status == GameStatus.Almanac) flags |= BoardFlags.HostPaused;
-            return new BoardState(_seq, tick, sun, wave, max, 0, flags, ts, b != null ? b.enermyCount : 0, _hugeWaves, _finalWaves) { Brains = Brains(), Moves = ChessMoves(), FogX = ChessFog(), Points = Board.Instance != null ? (int)Board.Instance.thePoints : 0 };
+            // The menu bit only for the host's own pause menu (or a screen opened from it): pauses the game makes by itself
+            // (Blessings and Curses, votes, scratch cards) keep the friend's strip, not a menu (guest pause, owner 2026-12-09).
+            bool menuUp = false;
+            try { menuUp = FusionMP.Play.GuestPauseMenu.Where() != 0; }
+            catch (Exception ex) { MpLog.I.Warn(LogCat.STATE, "host pause menu check: " + ex.Message); }
+            flags |= FusionMP.Core.Play.GuestPauseLogic.HostBits(FusionMP.Core.Play.GameMenu.HostPausedBit(FusionMP.Level.GameCalls.MenuUp(), FusionMP.Level.HostDriver.EndScreenUp), menuUp);
+            return new BoardState(_seq, tick, sun, wave, max, 0, flags, ts, b != null ? b.enermyCount : 0, _hugeWaves, _finalWaves) { Brains = Brains(), Moves = ChessMoves(), FogX = ChessFog(), Points = Board.Instance != null ? (Board.Instance.boardTag.isTowerDefence ? (int)Board.Instance.boardStatistics.gameDuration : (int)Board.Instance.thePoints) : 0,
+                PausedBy = !menuUp ? FusionMP.Core.Play.SharedPause.None : (FusionMP.Play.HostPauseShare.Owner == FusionMP.Core.Play.SharedPause.None ? FusionMP.Core.Play.SharedPause.HostId : FusionMP.Play.HostPauseShare.Owner) };
         }
 
         // ---------------------------------------------------------------- per frame
+
+        static readonly Dictionary<uint, (int State, long At)> _towers = new Dictionary<uint, (int, long)>();
+
+        /// <summary>Tower defense: each tower's upgrade step and facing, sent when they change and again every few seconds
+        /// (for a friend who joined or rejoined since).</summary>
+        static void CheckTowers(long now)
+        {
+            var board = Board.Instance;
+            if (board == null || !board.boardTag.isTowerDefence) { if (_towers.Count > 0) _towers.Clear(); return; }
+            foreach (var t in _live.Values)
+            {
+                if (t.Kind != EntityKind.Plant || t.Obj.TryCast<TowerPlant>() is not TowerPlant tower) continue;
+                int up = (int)tower.upgradeType, towards = (int)tower.towards, state = up * 8 + towards;
+                if (_towers.TryGetValue(t.Id, out var sent) && sent.State == state && now - sent.At < 3000) continue;
+                _towers[t.Id] = (state, now);
+                HostVisuals.Send(VisualEvent.Tower(t.Id, up, towards));
+            }
+        }
 
         public static void Frame()
         {
             var h = Net.Host;
             if (!Running) { if (_mirror != null) End(); return; }
             MainThread.Assert("HostCapture.Frame");
-            if (_mirror == null) Begin(h!);
+            if (_mirror == null) { _towers.Clear(); Begin(h!); }
             long now = Net.NowMs();
             uint tick = (uint)now;
+            TrackHelpers();
 
             // The check hashes exactly what the friends have just been sent: on a check frame the changes go out first.
             bool hashDue = now >= _nextHash;
             if (now >= _nextState || hashDue)
             {
                 HostVisuals.CheckEffects();
+                CheckTowers(now);
                 _nextState = now + StateEveryMs;
                 // Anything gone without passing a hooked Die (an override that skips the base): removed. Only a pooled
                 // bullet counts as gone when merely inactive; the pool's next SetBullet tracks it again as a new one.
@@ -393,29 +572,28 @@ namespace FusionMP.Mirror
                 {
                     var s = Read(t.Id, t.Obj, t.Kind);
                     ushort m = t.Sent ? Changed(t.Last, s) : EntityState.AllMask;
-                    // Once a second the animation time goes out too: the state alone left every friend plant in step
-                    // while the host's were spread out (probe run 2).
-                    if (hashDue && s.AnimHash != 0) m |= EntityState.Anim;
                     if (m == 0) continue;
                     changes.Add(s with { Mask = m });
                     t.Last = s.OnWire(); t.Sent = true;
                 }
                 _mirror!.Changes(changes);
+                AnimTick(now, tick);
                 var board = BoardNow(tick);
                 if (_lastBoard == null || board.Sun != _lastBoard.Sun || board.Wave != _lastBoard.Wave || board.MaxWave != _lastBoard.MaxWave
                     || board.Flags != _lastBoard.Flags || board.TimeScale != _lastBoard.TimeScale || board.Enemies != _lastBoard.Enemies
                     || board.Points != _lastBoard.Points || board.HugeWaves != _lastBoard.HugeWaves || board.FinalWaves != _lastBoard.FinalWaves)
                 { _mirror.Board(board); _lastBoard = board; }
                 _mirror.Flush(tick);
+                HostVisuals.NextWindow();
             }
             if (hashDue)
             {
                 _nextHash = now + HashEveryMs;
-                var samples = _live.Values.Select(t => Sample(t.Last, t.Kind, TypeOf(t.Obj))).ToList();   // the values just sent
+                var samples = _live.Values.Select(t => Sample(t.Last, t.Kind, t.SpawnType ?? TypeOf(t.Obj))).ToList();   // the values just sent
                 var b = Board.Instance;
                 _mirror!.Hash(tick, samples, b != null ? b.theSun : 0, b != null ? b.theWave : 0);
             }
-            _mirror!.Pump(() => SnapshotNow(tick, rebase: false));   // to one friend: the others' baseline stays as sent
+            _mirror!.Pump(() => SnapshotNow(tick, rebase: false), FullsNow);   // to one friend: the others' baseline stays as sent
             // Stage 3e: a late player just started: its packets, then the whole lawn (after anything queued, so the next
             // changes follow on from this snapshot).
             while (h!.LateStarted.Count > 0)
@@ -425,21 +603,82 @@ namespace FusionMP.Mirror
                 _mirror.Flush(tick);
                 var snap = SnapshotNow(tick, rebase: false);
                 h.SendMirrorTo(late, snap);
-                foreach (var part in VisualBatch.Split(_seq, tick, HostVisuals.ActiveEffects())) h.SendMirrorTo(late, part);
+                foreach (var part in AnimFull.Split(_seq, tick, FullsNow())) h.SendMirrorTo(late, part);
+                foreach (var part in VisualBatch.Split(_seq, tick, HostVisuals.ActiveEffects().Concat(HostVisuals.CurrentLooks()).ToList())) h.SendMirrorTo(late, part);
+                h.ResendEnding(late);   // the host is on its lose or award screen: so is this player, as soon as the lawn is up
                 MpLog.I.Info(LogCat.SPAWN, $"mirror: lawn sent to late player {late} ({snap.Spawns.Length} entities)");
             }
+        }
+
+        // ---------------------------------------------------------------- the animation clock (real sync M2)
+
+        static Animator? AnimatorOf(Tracked t, long now)
+        {
+            if (t.An != null && (UnityEngine.Object)t.An != null) return t.An;
+            t.An = null;
+            if (now < t.AnimLookAt) return null;
+            t.AnimLookAt = now + 1000;   // an object with no animator is looked at again only once a second
+            t.An = HostAnim.Find(t.Obj);
+            if (t.An != null && (UnityEngine.Object)t.An != null) { _animIds[t.An.Pointer] = t.Id; _animOf[t.Id] = t.An.Pointer; return t.An; }
+            t.An = null;
+            return null;
+        }
+
+        /// <summary>Each state tick: every animated entity's layer 0 goes out when its state, speed or loop flag changed, when its phase
+        /// jumped back (a restart), 100 ms after a change (a second point to learn the clip's rate from) and every 250 ms; a new
+        /// entity's animator whole goes out once it has run a frame. Any kind with an Animator, not only an Entity.</summary>
+        static void AnimTick(long now, uint tick)
+        {
+            foreach (var t in _live.Values)
+            {
+                var a = AnimatorOf(t, now);
+                if (a == null) continue;
+                if (t.Full.Wants() && Time.frameCount > t.SpawnFrame)
+                {
+                    // Cleared only once sent: an animator that could not be read this frame is tried again on the next ticks.
+                    var full = HostAnim.Full(t.Id, a);
+                    if (full != null) _mirror!.Full(full);
+                    t.Full.Result(full != null);
+                }
+                if (!HostAnim.Sample(t.Id, a, out var s)) continue;
+                bool changed = !t.AnimSent || s.Hash != t.AHash || s.Loop != t.ALoop
+                    || Math.Abs(s.Speed - t.ASpeed) > 0.0005f || Math.Abs(s.StateSpeed - t.AState) > 0.0005f
+                    || s.Time < t.AU - 0.05;   // a restart inside the same state
+                bool follow = t.AFollow != 0 && now >= t.AFollow;
+                if (!changed && !follow && now < t.ANext) continue;
+                _mirror!.Anim(s);
+                t.AnimSent = true; t.AHash = s.Hash; t.ALoop = s.Loop; t.ASpeed = s.Speed; t.AState = s.StateSpeed; t.AU = s.Time;
+                t.ANext = now + AnimEveryMs;
+                t.AFollow = changed ? now + AnimFollowUpMs : 0;
+            }
+        }
+
+        /// <summary>Every live animator whole (a late joiner's lawn, a rebuilt friend lawn).</summary>
+        static IReadOnlyList<AnimFullEntry> FullsNow()
+        {
+            var l = new List<AnimFullEntry>();
+            long now = Net.NowMs();
+            foreach (var t in _live.Values)
+            {
+                var a = AnimatorOf(t, now);
+                if (a == null) continue;
+                var f = HostAnim.Full(t.Id, a);
+                if (f != null) l.Add(f);
+            }
+            return l;
         }
 
         /// <summary>Level started: track everything already on the lawn (mowers, graves, the first plants) and send it whole.</summary>
         static void Begin(FusionMP.Core.Session.HostSession h)
         {
-            _ids.Clear(); _live.Clear(); _animIds.Clear(); _animOf.Clear(); HostVisuals.Reset(); _lastBoard = null; _hugeWaves = 0; _finalWaves = 0;
+            _ids.Clear(); _live.Clear(); _helpersLater.Clear(); _animIds.Clear(); _animOf.Clear(); HostVisuals.Reset(); _lastBoard = null; _hugeWaves = 0; _finalWaves = 0;
             _seq = h.LevelSeq;
             _mirror = new HostMirror(h, MpLog.I);
             foreach (var o in Existing()) { var e = AsEntity(o); if (e.obj != null) TrackQuiet(e.obj, e.kind); }
             uint tick = (uint)Net.NowMs();
             var snap = SnapshotNow(tick, rebase: true);
             h.SendMirror(snap);
+            foreach (var part in AnimFull.Split(_seq, tick, FullsNow())) h.SendMirror(part);   // what is already on the lawn: the host's parameters, layers and speeds
             MpLog.I.Info(LogCat.SPAWN, $"mirror: level {_seq} running; first snapshot of {snap.Spawns.Length} entities sent");
         }
 
@@ -486,7 +725,7 @@ namespace FusionMP.Mirror
         static void End()
         {
             MpLog.I.Info(LogCat.SPAWN, $"mirror: level {_seq} over on the host; {_live.Count} entities forgotten, {Mismatches} mismatch(es)");
-            _mirror = null; _ids.Clear(); _live.Clear(); _animIds.Clear(); _animOf.Clear(); HostVisuals.Reset(); _lastBoard = null;
+            _mirror = null; _ids.Clear(); _live.Clear(); _helpersLater.Clear(); _animIds.Clear(); _animOf.Clear(); HostVisuals.Reset(); _lastBoard = null;
         }
     }
 }

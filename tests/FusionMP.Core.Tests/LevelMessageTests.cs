@@ -100,7 +100,8 @@ namespace FusionMP.Core.Tests
             + "0100" + "01" + "09000000"                    // forced: player 1 gets plant 9
             + "02000000" + "01000000"                       // difficulty 2, round 1
             + "0000"                                         // no plant pool
-            + "0000";                                       // no host plants
+            + "0000"                                        // no host plants
+            + "00";                                          // PanHold off (protocol 21)
 
         static string Hex(IMessage m) => Convert.ToHexString(MessageCodec.ToPayload(m)).ToLowerInvariant();
 

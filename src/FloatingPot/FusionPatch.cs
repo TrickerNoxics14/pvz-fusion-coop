@@ -16,6 +16,26 @@ namespace FloatingPot
     {
         static bool _warned;
 
+        /// <summary>The tile MixFail is checking that should read as water (a Floating Pot under a water result), or none.</summary>
+        internal static (int Col, int Row)? WaterCell;
+
+        static bool HasPot(int col, int row)
+        {
+            var plants = Lawnf.Get1x1Plants(col, row);
+            for (int i = 0; plants != null && i < plants.Count; i++) if (plants[i] != null && plants[i].thePlantType == FloatingPotMod.Type) return true;
+            return false;
+        }
+
+        static void Prefix(int __0, int __1, PlantType __2)
+        {
+            WaterCell = null;
+            if (!FloatingPotMod.Registered) return;
+            try { if (FloatPotRule.FusionSeesWater(HasPot(__0, __1), FloatingPotMod.FitsInPot(__2))) WaterCell = (__0, __1); }
+            catch (Exception ex) { if (!_warned) { _warned = true; FloatingPotMod.Log.Warning("Floating Pot fusion check failed, the game's answer is kept: " + ex.Message); } }
+        }
+
+        static void Finalizer() => WaterCell = null;
+
         static void Postfix(int __0, int __1, PlantType __2, ref bool __result)
         {
             if (__result || !FloatingPotMod.Registered) return;

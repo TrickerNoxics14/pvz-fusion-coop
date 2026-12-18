@@ -108,7 +108,10 @@ namespace FusionMP.Core.Tests
             var mini = new Dictionary<string, bool>(tags) { ["bungiBattle"] = true, ["isSquash"] = true, ["isNight"] = true, ["isRoof"] = true };
             Check.True(LevelEligibility.IsConveyor(f with { LevelType = 1, BoardTags = mini }), "minigame rules on a belt");
             Check.True(!LevelEligibility.IsConveyor(f with { BoardTags = new Dictionary<string, bool>(mini) { ["isBoss"] = true } }), "but an adventure boss belt is not this");
-            Check.True(!LevelEligibility.IsConveyor(f with { LevelType = 1, BoardTags = new Dictionary<string, bool>(mini) { ["isBoss"] = true } }), "a boss fight stays solo");
+            // Dr. Zomboss on a belt (challenge 77, owner 2026-12-10 "level 77 first"): played together, the boss's own
+            // choices are the host's (LogicBlocks) and its parts come over.
+            Check.True(LevelEligibility.IsConveyor(f with { LevelType = 1, BoardTags = new Dictionary<string, bool>(mini) { ["isBoss"] = true } }), "a boss fight on a belt is shared");
+            Check.True(LevelEligibility.IsConveyor(f with { LevelType = 1, BoardTags = new Dictionary<string, bool>(mini) { ["isBoss2"] = true } }), "the second boss too");
             mini["isChess"] = true;
             Check.True(!LevelEligibility.IsConveyor(f with { LevelType = 1, BoardTags = mini }), "another game stays solo");
             Check.True(!LevelEligibility.IsConveyor(f with { HasLevelData = true }), "a preset level is not this");

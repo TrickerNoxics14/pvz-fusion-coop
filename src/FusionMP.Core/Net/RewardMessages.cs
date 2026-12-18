@@ -6,14 +6,17 @@ namespace FusionMP.Core.Net
     public sealed record LevelWon(uint LevelSeq, long Coins) : IMessage
     {
         public MsgType Type => MsgType.LevelWon;
-        public void Write(BinaryWriter w) { w.Write(LevelSeq); w.Write(Coins); }
+
+        /// <summary>The host's clock (ms) when the trophy was picked up; the friend's win animation plays when its delayed clock reaches it. 0 = at once.</summary>
+        public uint HostTick { get; init; }
+        public void Write(BinaryWriter w) { w.Write(LevelSeq); w.Write(Coins); w.Write(HostTick); }
 
         public static LevelWon Read(BinaryReader r)
         {
             uint seq = r.ReadUInt32();
             long coins = r.ReadInt64();
             if (coins < 0 || coins > 1_000_000_000L) throw new FrameException("bad coin count " + coins);
-            return new LevelWon(seq, coins);
+            return new LevelWon(seq, coins) { HostTick = r.ReadUInt32() };
         }
     }
 

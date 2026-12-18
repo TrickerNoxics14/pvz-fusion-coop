@@ -57,11 +57,21 @@ namespace FusionMP.Core.Net
                 case MsgType.ActionReply: m = ActionReply.Read(r); break;
                 case MsgType.PacketState: m = PacketState.Read(r); break;
                     case MsgType.BeltState: m = BeltState.Read(r); break;
+                    case MsgType.BeltPose: m = BeltPose.Read(r); break;
+                    case MsgType.FlushMark: m = FlushMark.Read(r); break;
+                    case MsgType.AnimBatch: m = AnimBatch.Read(r); break;
+                    case MsgType.AnimFull: m = AnimFull.Read(r); break;
+                    case MsgType.EndCue: m = EndCue.Read(r); break;
+                    case MsgType.PanReady: m = PanReady.Read(r); break;
+                    case MsgType.PanAt: m = PanAt.Read(r); break;
+                    case MsgType.PanMove: m = PanMove.Read(r); break;
+                    case MsgType.PauseRequest: m = PauseRequest.Read(r); break;
                     case MsgType.Cursors: m = Cursors.Read(r); break;
                     case MsgType.LevelWon: m = LevelWon.Read(r); break;
                     case MsgType.GardenGift: m = GardenGift.Read(r); break;
                     case MsgType.DropState: m = DropState.Read(r); break;
-                    case MsgType.UpgradeState: m = UpgradeState.Read(r); break;
+                        case MsgType.UpgradeState: m = UpgradeState.Read(r); break;
+                    case MsgType.ToolState: m = ToolState.Read(r); break;
                     default: throw new FrameException("unknown message type " + (ushort)f.Type);
                 }
             }
